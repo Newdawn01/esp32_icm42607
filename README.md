@@ -1,2 +1,2 @@
-# esp32_iis3dwb_边缘计算
-把参数计算放在下位机，上位机仅查看
+# esp32_iis3dwb_arduino_platform
+使用esp32芯片进行对iis3dwb的下位机采集
