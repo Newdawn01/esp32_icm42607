@@ -21,7 +21,7 @@ static void retransmit_task(void *pvParameters) {
         if (offline_queue != NULL && uxQueueMessagesWaiting(offline_queue) > 0) {
             // 尝试取出最老的一包数据
             if (xQueueReceive(offline_queue, &cached_packet, 0) == pdPASS) {
-                cached_packet.pkg_type = 0xFF; // 利用包类型字段，约定 0xFF 为断网补发的历史缓存数据
+                cached_packet.packet_type = PACKET_TYPE_RAW | PACKET_RETRANSMIT_FLAG;
                 
                 int err = sendPacket(&cached_packet);
                 if (err < 0) {

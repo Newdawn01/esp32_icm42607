@@ -44,7 +44,18 @@ int sendPacket(IndustrialDataPacket *packet) {
     return (result && sent == total_send_bytes) ? sent : -1;
 }
 
-// 新增：专用于发送 0x10 ACK 的函数
+int sendFeaturePacket(FeatureDataPacket *packet) {
+    if (!wifi_connected || WiFi.status() != WL_CONNECTED) return -1;
+
+    udp_sender.beginPacket(currentConfig.targetIP, 8234);
+
+    size_t total_send_bytes = sizeof(FeatureDataPacket);
+    size_t sent = udp_sender.write((uint8_t *)packet, total_send_bytes);
+    int result = udp_sender.endPacket();
+
+    return (result && sent == total_send_bytes) ? sent : -1;
+}
+
 void sendAckPacket(uint8_t ack_cmd, uint8_t status) {
     if (!wifi_connected || WiFi.status() != WL_CONNECTED) return;
     
