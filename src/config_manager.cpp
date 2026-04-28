@@ -37,10 +37,11 @@ void initConfig(void) {
         currentConfig.axis_mode = 3; 
         currentConfig.heartbeat_s = 60; 
         
-        // 🚨 赋予默认的运行模式
         currentConfig.work_mode = 0;   // 默认【0:实时模式】，方便一烧录完直接看波形
         currentConfig.interval_m = 1;  // 若切为定时，默认 1分钟醒一次
         currentConfig.time_len_s = 5;  // 若切为定时，默认 每次采 5秒
+        currentConfig.rms_threshold = 5.0f;       // RMS 报警阈值，默认 5.0g
+        currentConfig.kurtosis_threshold = 6.0f;  // 峭度报警阈值，默认 6.0（正常=3.0）
     }
 }
 

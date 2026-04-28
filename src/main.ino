@@ -200,7 +200,7 @@ void sampler_task(void *pvParameters) {
                     //  积攒完成！开始边缘计算
                     // =======================================
 
-                    float rms_val, peak_val, kurtosis_val;
+                    float rms_val, peak_val, pk_pk_val, kurtosis_val;
                     float sensitivity = EdgeDSP::get_sensitivity(currentConfig.range);
 
                     if (currentConfig.axis_mode == 3) {
@@ -224,12 +224,12 @@ void sampler_task(void *pvParameters) {
                         }
                         EdgeDSP::compute_features(
                             psram_accum_buf, num_samples,
-                            sensitivity, rms_val, peak_val, kurtosis_val);
+                            sensitivity, rms_val, peak_val, pk_pk_val, kurtosis_val);
                     } else {
                         // 单轴模式：数据本身就是 Z 轴，直接算
                         EdgeDSP::compute_features(
                             psram_accum_buf, psram_accum_idx,
-                            sensitivity, rms_val, peak_val, kurtosis_val);
+                            sensitivity, rms_val, peak_val, pk_pk_val, kurtosis_val);
                     }
 
                     // 填充特征短包
@@ -245,8 +245,16 @@ void sampler_task(void *pvParameters) {
                     feature_pkt.reserved    = 0;
                     feature_pkt.payload.rms          = rms_val;
                     feature_pkt.payload.peak         = peak_val;
+                    feature_pkt.payload.pk_pk        = pk_pk_val;
                     feature_pkt.payload.kurtosis     = kurtosis_val;
                     feature_pkt.payload.battery_level = 100;
+                    // 🚨 报警判断
+                    uint8_t alarm_st = ALARM_STATUS_NORMAL;
+                    if (rms_val > currentConfig.rms_threshold) alarm_st = ALARM_STATUS_RMS_WARN;
+                    if (kurtosis_val > currentConfig.kurtosis_threshold) {
+                        alarm_st = (alarm_st == ALARM_STATUS_RMS_WARN) ? ALARM_STATUS_CRITICAL : ALARM_STATUS_KURT_WARN;
+                    }
+                    feature_pkt.payload.alarm_status = alarm_st;
                     feature_pkt.tail        = 0xA5A5;
 
                     // 通知 network_task：特征短包已就绪，请发送！
@@ -445,7 +453,7 @@ void setup() {
     xTaskCreate(serial_config_task, "serial_cfg", 4096, NULL, 12, NULL);
     xTaskCreatePinnedToCore(network_task, "network_task", 8192, NULL, 10, &network_task_handle, 0);
     // sampler_task 栈增大到 8192：因为巡检模式下需要调用 EdgeDSP 计算函数
-    xTaskCreatePinnedToCore(sampler_task, "sampler_task", 8192, NULL, 15, &sampler_task_handle, 1);
+    xTaskCreatePinnedToCore(sampler_task, "sampler_task", 16384, NULL, 15, &sampler_task_handle, 1);
 
     pinMode(INT1_PIN, INPUT_PULLDOWN);
     attachInterrupt(digitalPinToInterrupt(INT1_PIN), onSensorInterrupt, RISING);

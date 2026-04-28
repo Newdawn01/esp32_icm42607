@@ -12,6 +12,7 @@ public:
         float sensitivity,
         float& out_rms,
         float& out_peak,
+        float& out_pk_pk,
         float& out_kurtosis
     );
 

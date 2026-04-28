@@ -49,7 +49,10 @@ int sendFeaturePacket(FeatureDataPacket *packet) {
 
     udp_sender.beginPacket(currentConfig.targetIP, 8234);
 
-    size_t total_send_bytes = sizeof(FeatureDataPacket);
+    // FeatureDataPacket 固定 42 字节：
+    // 16(头) + 24(FeaturePayload) + 2(尾) = 42
+    // 不用 sizeof()，避免编译器优化导致大小不一致
+    size_t total_send_bytes = 42;
     size_t sent = udp_sender.write((uint8_t *)packet, total_send_bytes);
     int result = udp_sender.endPacket();
 
