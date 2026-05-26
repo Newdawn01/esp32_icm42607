@@ -1,136 +1,208 @@
+/**
+ * @file storage_manager.cpp
+ * @brief 存储管理模块实现
+ * @version 2.0
+ */
+
 #include "storage_manager.h"
-#include "network_service.h"
+#include "config_manager.h"
+#include "time_sync.h"
+#include <LittleFS.h>
 #include <Arduino.h>
-#include <cstring>
 
-static const char *TAG = "STORAGE_MGR";
+static const char *TAG = "STORAGE";
 
-// ----------------------------------------------------
-// 波形长包离线队列（专家模式断网时用）
-// ----------------------------------------------------
-static QueueHandle_t offline_queue = NULL;
-static bool is_module_initialized = false;
-static const int QUEUE_MAX_LEN = 1000;
+// =====================================================
+// 公共接口实现
+// =====================================================
 
-// ----------------------------------------------------
-// 特征短包离线队列（巡检模式断网时用）
-// ----------------------------------------------------
-// 为什么特征包要单独搞一个队列？
-// 因为 FeatureDataPacket 只有几十字节，
-// 而 IndustrialDataPacket 有 784 字节！
-// 同样 8MB PSRAM：
-//   波形包：8MB / 784B ≈ 10000 包 ≈ 几小时
-//   特征包：8MB / 42B ≈ 190000 包 ≈ 数天到数月！
-// 这就是"只存特征不存波形"的威力——
-// 就像"只记账单总额"比"保留每张小票"省空间一万倍。
-static QueueHandle_t feature_offline_queue = NULL;
-static const int FEATURE_QUEUE_MAX_LEN = 50000;
+bool storage_init(void) {
+    // 挂载 LittleFS
+    if (!LittleFS.begin(true)) {
+        Serial.printf("[%s] LittleFS 挂载失败!\n", TAG);
+        return false;
+    }
 
-static void retransmit_task(void *pvParameters) {
-    IndustrialDataPacket cached_packet;
-    FeatureDataPacket cached_feature;
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+    // 创建数据目录
+    if (!LittleFS.exists(DATA_DIR)) {
+        LittleFS.mkdir(DATA_DIR);
+        Serial.printf("[%s] 创建数据目录: %s\n", TAG, DATA_DIR);
+    }
 
-        // 优先重传特征短包（体积小，容易发出去）
-        if (feature_offline_queue != NULL && uxQueueMessagesWaiting(feature_offline_queue) > 0) {
-            if (xQueueReceive(feature_offline_queue, &cached_feature, 0) == pdPASS) {
-                cached_feature.packet_type = PACKET_TYPE_FEATURE | PACKET_RETRANSMIT_FLAG;
-                int err = sendFeaturePacket(&cached_feature);
-                if (err < 0) {
-                    xQueueSendToFront(feature_offline_queue, &cached_feature, 0);
+    // 打印存储信息
+    size_t total_kb, used_kb;
+    storage_get_usage(&total_kb, &used_kb);
+    Serial.printf("[%s] LittleFS 已挂载: 总计 %d KB, 已用 %d KB\n", TAG, total_kb, used_kb);
+
+    return true;
+}
+
+bool storage_write_csv_row(const CSVDataRow *row) {
+    char date[9];
+    storage_get_current_date(date);
+
+    char filepath[32];
+    snprintf(filepath, sizeof(filepath), CSV_FILE_FORMAT, date);
+
+    // 打开文件（追加模式）
+    File file = LittleFS.open(filepath, "a");
+    if (!file) {
+        Serial.printf("[%s] 无法打开文件: %s\n", TAG, filepath);
+        return false;
+    }
+
+    // 写入 CSV 行
+    // 格式: 时间戳,X_速度,X_峭度,Y_速度,Y_峭度,Z_速度,Z_峭度,报警状态
+    char line[128];
+    snprintf(line, sizeof(line), "%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d\n",
+             row->timestamp,
+             row->x_velocity, row->x_kurtosis,
+             row->y_velocity, row->y_kurtosis,
+             row->z_velocity, row->z_kurtosis,
+             row->alarm_status);
+
+    file.print(line);
+    file.close();
+
+    // 检查是否需要清理旧文件
+    storage_cleanup_old_files();
+
+    return true;
+}
+
+size_t storage_read_csv_by_date(const char *date, char *buffer, size_t max_len) {
+    char filepath[32];
+    snprintf(filepath, sizeof(filepath), CSV_FILE_FORMAT, date);
+
+    if (!LittleFS.exists(filepath)) {
+        return 0;
+    }
+
+    File file = LittleFS.open(filepath, "r");
+    if (!file) {
+        return 0;
+    }
+
+    size_t bytes_read = file.readBytes(buffer, max_len - 1);
+    buffer[bytes_read] = '\0';
+    file.close();
+
+    return bytes_read;
+}
+
+size_t storage_read_all_history(char *buffer, size_t max_len) {
+    size_t total_read = 0;
+    buffer[0] = '\0';
+
+    // CSV 头部
+    const char *header = "timestamp,x_velocity,x_kurtosis,y_velocity,y_kurtosis,z_velocity,z_kurtosis,alarm_status\n";
+    size_t header_len = strlen(header);
+    if (header_len < max_len) {
+        strcat(buffer, header);
+        total_read += header_len;
+    }
+
+    // 遍历数据目录
+    File root = LittleFS.open(DATA_DIR, "r");
+    if (!root || !root.isDirectory()) {
+        return total_read;
+    }
+
+    File file = root.openNextFile();
+    while (file && total_read < max_len - 1) {
+        if (!file.isDirectory() && String(file.name()).endsWith(".csv")) {
+            // 读取文件内容
+            size_t file_size = file.size();
+            if (total_read + file_size < max_len - 1) {
+                while (file.available() && total_read < max_len - 1) {
+                    buffer[total_read++] = file.read();
                 }
+                buffer[total_read] = '\0';
             }
         }
+        file = root.openNextFile();
+    }
 
-        // 再重传波形长包
-        if (offline_queue != NULL && uxQueueMessagesWaiting(offline_queue) > 0) {
-            if (xQueueReceive(offline_queue, &cached_packet, 0) == pdPASS) {
-                cached_packet.packet_type = PACKET_TYPE_RAW | PACKET_RETRANSMIT_FLAG;
-                int err = sendPacket(&cached_packet);
-                if (err < 0) {
-                    xQueueSendToFront(offline_queue, &cached_packet, 0);
-                }
-            }
+    return total_read;
+}
+
+void storage_cleanup_old_files(void) {
+    // 获取所有 CSV 文件并按日期排序
+    std::vector<String> files;
+
+    File root = LittleFS.open(DATA_DIR, "r");
+    if (!root || !root.isDirectory()) {
+        return;
+    }
+
+    File file = root.openNextFile();
+    while (file) {
+        if (!file.isDirectory() && String(file.name()).endsWith(".csv")) {
+            files.push_back(String(file.name()));
         }
+        file = root.openNextFile();
+    }
+
+    // 按文件名（日期）排序
+    std::sort(files.begin(), files.end());
+
+    // 删除超过 7 天的文件
+    while (files.size() > MAX_STORAGE_DAYS) {
+        String filepath = String(DATA_DIR) + "/" + files[0];
+        LittleFS.remove(filepath);
+        Serial.printf("[%s] 删除旧文件: %s\n", TAG, filepath.c_str());
+        files.erase(files.begin());
     }
 }
 
-void init_storage_manager(void) {
-    if (is_module_initialized) return;
-
-    // 1. 波形长包队列（PSRAM）
-    size_t storage_size = QUEUE_MAX_LEN * sizeof(IndustrialDataPacket);
-    uint8_t *queue_storage = NULL;
-    if (psramFound()) {
-        queue_storage = (uint8_t *)ps_malloc(storage_size);
-    }
-    if (queue_storage == NULL) {
-        queue_storage = (uint8_t *)malloc(storage_size);
-        if (queue_storage == NULL) {
-            Serial.printf("[%s] 波形队列内存申请失败!\n", TAG);
+void storage_get_current_date(char *buffer) {
+    if (g_config.time_valid) {
+        // 使用真实时间
+        struct tm timeinfo;
+        if (getLocalTime(&timeinfo)) {
+            strftime(buffer, 9, "%Y%m%d", &timeinfo);
             return;
         }
     }
-    StaticQueue_t *queue_struct = (StaticQueue_t *)malloc(sizeof(StaticQueue_t));
-    offline_queue = xQueueCreateStatic(QUEUE_MAX_LEN, sizeof(IndustrialDataPacket), queue_storage, queue_struct);
 
-    // 2. 特征短包队列（PSRAM）—— 核心升级！
-    // 特征包极小（约 42 字节），50000 个也才约 2MB
-    // 断网时能存好几个月的巡检数据！
-    size_t feature_storage_size = FEATURE_QUEUE_MAX_LEN * sizeof(FeatureDataPacket);
-    uint8_t *feature_queue_storage = NULL;
-    if (psramFound()) {
-        feature_queue_storage = (uint8_t *)ps_malloc(feature_storage_size);
-    }
-    if (feature_queue_storage == NULL) {
-        feature_queue_storage = (uint8_t *)malloc(feature_storage_size);
-        if (feature_queue_storage == NULL) {
-            Serial.printf("[%s] 特征队列内存申请失败!\n", TAG);
-        }
-    }
-
-    if (feature_queue_storage != NULL) {
-        StaticQueue_t *feature_queue_struct = (StaticQueue_t *)malloc(sizeof(StaticQueue_t));
-        feature_offline_queue = xQueueCreateStatic(FEATURE_QUEUE_MAX_LEN, sizeof(FeatureDataPacket),
-                                                    feature_queue_storage, feature_queue_struct);
-    }
-
-    if (offline_queue != NULL) {
-        xTaskCreatePinnedToCore(retransmit_task, "retransmit_task", 4096, NULL, 5, NULL, 0);
-        is_module_initialized = true;
-        Serial.printf("[%s] 离线缓存已启动 (波形:%d包, 特征:%d包)\n",
-                      TAG, QUEUE_MAX_LEN, FEATURE_QUEUE_MAX_LEN);
-    }
+    // 时间无效，使用 1970-01-01
+    strcpy(buffer, "19700101");
 }
 
-int dispatch_data(IndustrialDataPacket *packet) {
-    int err = sendPacket(packet);
-    if (err >= 0) return 0;
-
-    if (is_module_initialized && offline_queue != NULL) {
-        if (uxQueueMessagesWaiting(offline_queue) >= QUEUE_MAX_LEN) {
-            IndustrialDataPacket dummy;
-            xQueueReceive(offline_queue, &dummy, 0);
-        }
-        if (xQueueSendToBack(offline_queue, packet, 0) == pdPASS) {
-            return 1;
+void storage_get_timestamp(char *buffer) {
+    if (g_config.time_valid) {
+        // 使用真实时间
+        struct tm timeinfo;
+        if (getLocalTime(&timeinfo)) {
+            strftime(buffer, 20, "%Y-%m-%d %H:%M:%S", &timeinfo);
+            return;
         }
     }
 
-    return -1;
+    // 时间无效，使用 1970-01-01
+    strcpy(buffer, "1970-01-01 00:00:00");
 }
 
-int dispatch_feature(FeatureDataPacket *packet) {
-    if (feature_offline_queue == NULL) return -1;
+void storage_get_usage(size_t *total_kb, size_t *used_kb) {
+    *total_kb = LittleFS.totalBytes() / 1024;
+    *used_kb = LittleFS.usedBytes() / 1024;
+}
 
-    if (uxQueueMessagesWaiting(feature_offline_queue) >= FEATURE_QUEUE_MAX_LEN) {
-        FeatureDataPacket dummy;
-        xQueueReceive(feature_offline_queue, &dummy, 0);
-    }
-    if (xQueueSendToBack(feature_offline_queue, packet, 0) == pdPASS) {
-        return 1;
+bool storage_file_exists(const char *path) {
+    return LittleFS.exists(path);
+}
+
+void storage_list_files(void (*callback)(const char *filename)) {
+    File root = LittleFS.open(DATA_DIR, "r");
+    if (!root || !root.isDirectory()) {
+        return;
     }
 
-    return -1;
+    File file = root.openNextFile();
+    while (file) {
+        if (!file.isDirectory()) {
+            callback(file.name());
+        }
+        file = root.openNextFile();
+    }
 }

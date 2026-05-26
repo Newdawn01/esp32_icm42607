@@ -1,130 +1,87 @@
+/**
+ * @file config_manager.cpp
+ * @brief 配置管理模块实现
+ * @version 2.0
+ */
+
 #include "config_manager.h"
-#include <Arduino.h>
 #include <Preferences.h>
-#include <cstring>
-#include <cstdlib>
+#include <Arduino.h>
 
 static const char *TAG = "CONFIG";
+static Preferences preferences;
 
-Preferences preferences;
-DeviceConfig currentConfig;
+// 全局配置变量
+DeviceConfig g_config;
 
-static char cmd_buffer[256];
-static int cmd_buffer_idx = 0;
+// 默认配置
+static const DeviceConfig default_config = {
+    .ssid = "",
+    .password = "",
+    .device_address = 0,
+    .accel_fs = ACCEL_FS_16G,
+    .gyro_fs = GYRO_FS_2000DPS,
+    .accel_odr = ACCEL_ODR_800HZ,
+    .gyro_odr = GYRO_ODR_800HZ,
+    .axis_mode = 3,             // 三轴模式
+    .sample_duration_sec = 3,   // 每次采样 3 秒
+    .sample_interval_min = 1,   // 每分钟采样一次
+    .velocity_threshold = 5.0f, // 速度阈值 5 mm/s
+    .kurtosis_threshold = 6.0f, // 峭度阈值 6.0
+    .admin_password = 123456,   // 默认密码
+    .time_valid = false
+};
 
-void initConfig(void) {
-    preferences.begin("vib-config", false); 
-    
+void config_init(void) {
+    preferences.begin("vibe-config", false);
+
     size_t cfg_len = preferences.getBytesLength("cfg");
+
     if (cfg_len == sizeof(DeviceConfig)) {
-        preferences.getBytes("cfg", &currentConfig, sizeof(DeviceConfig));
-        Serial.printf("[%s] 成功从 Flash 加载传感器配置\n", TAG);
+        // 配置存在，加载
+        preferences.getBytes("cfg", &g_config, sizeof(DeviceConfig));
+        Serial.printf("[%s] 从 NVS 加载配置成功\n", TAG);
     } else {
-        if (cfg_len > 0) {
-            Serial.printf("[%s] 警告: NVS 配置版本不匹配(大小变更)，将恢复出厂默认值\n", TAG);
-        } else {
-            Serial.printf("[%s] 未找到 NVS 配置，加载默认值\n", TAG);
-        }
-        
-        memset(&currentConfig, 0, sizeof(DeviceConfig));
-
-        strncpy(currentConfig.ssid, "CU_9sTS", 31);
-        strncpy(currentConfig.password, "d26hzds9", 31);
-        strncpy(currentConfig.targetIP, "192.168.1.196", 15);
-        currentConfig.addressCode = 0;
-        currentConfig.range = 2;
-        currentConfig.sample_rate = 26667; 
-        currentConfig.axis_mode = 3; 
-        currentConfig.heartbeat_s = 60; 
-        
-        currentConfig.work_mode = 0;   // 默认【0:实时模式】，方便一烧录完直接看波形
-        currentConfig.interval_m = 1;  // 若切为定时，默认 1分钟醒一次
-        currentConfig.time_len_s = 5;  // 若切为定时，默认 每次采 5秒
-        currentConfig.rms_threshold = 5.0f;       // RMS 报警阈值，默认 5.0g
-        currentConfig.kurtosis_threshold = 6.0f;  // 峭度报警阈值，默认 6.0（正常=3.0）
+        // 配置不存在或版本不匹配，使用默认值
+        Serial.printf("[%s] 使用默认配置\n", TAG);
+        memcpy(&g_config, &default_config, sizeof(DeviceConfig));
+        config_save();
     }
+
+    config_print();
 }
 
-void saveConfig(void) {
-    preferences.putBytes("cfg", &currentConfig, sizeof(DeviceConfig));
-    Serial.printf("[%s] 配置已永久保存至 Flash\n", TAG);
+void config_save(void) {
+    preferences.putBytes("cfg", &g_config, sizeof(DeviceConfig));
+    Serial.printf("[%s] 配置已保存到 NVS\n", TAG);
 }
 
-void handleSerialConfig(void) {
-    while (Serial.available() > 0) {
-        char rx_byte = Serial.read();
-        
-        if (rx_byte == '\n' || rx_byte == '\r') {
-            if (cmd_buffer_idx == 0) continue;
-            
-            cmd_buffer[cmd_buffer_idx] = '\0';
-            cmd_buffer_idx = 0;
-            
-            char *cmd = cmd_buffer;
-            while (*cmd == '\r' || *cmd == '\n' || *cmd == ' ') cmd++;
-            
-            Serial.printf("[%s] 收到命令: [%s]\n", TAG, cmd);
+void config_reset(void) {
+    memcpy(&g_config, &default_config, sizeof(DeviceConfig));
+    config_save();
+    Serial.printf("[%s] 已恢复出厂默认配置\n", TAG);
+}
 
-            if (strncmp(cmd, "SET:", 4) == 0) {
-                char *payload = cmd + 4;
-                char *p = payload; 
-                
-                char *ssid      = strsep(&p, ",");
-                char *pass      = strsep(&p, ",");
-                char *ip        = strsep(&p, ",");
-                char *addr_str  = strsep(&p, ",");
-                char *range_str = strsep(&p, ",");
-                char *rate_str  = strsep(&p, ",");
-                char *axis_str  = strsep(&p, ",");
-
-                if (ssid && pass && ip && addr_str && range_str && rate_str && axis_str) {
-                    currentConfig.sample_rate = (uint16_t)atoi(rate_str);
-                    currentConfig.axis_mode   = (uint8_t)atoi(axis_str);
-                    
-                    strncpy(currentConfig.ssid, ssid, 31);
-                    currentConfig.ssid[31] = '\0';
-                    
-                    strncpy(currentConfig.password, pass, 31);
-                    currentConfig.password[31] = '\0';
-                    
-                    strncpy(currentConfig.targetIP, ip, 15);
-                    currentConfig.targetIP[15] = '\0';
-                    
-                    currentConfig.addressCode = (uint8_t)atoi(addr_str);
-                    currentConfig.range       = (uint8_t)atoi(range_str);
-
-                    Serial.printf("[%s] 配置保存: SSID=%s, IP=%s, ADDR=%d, RANGE=%d, RATE=%d, AXIS_MODE=%d\n", 
-                             TAG,
-                             currentConfig.ssid, currentConfig.targetIP, 
-                             currentConfig.addressCode, currentConfig.range,
-                             currentConfig.sample_rate, currentConfig.axis_mode);
-                    
-                    saveConfig();
-                    
-                    Serial.println("SUCCESS");
-                    Serial.printf("[%s] 已发送SUCCESS响应，即将重启...\n", TAG);
-                    
-                    delay(500);
-                    ESP.restart();
-                } else {
-                    Serial.println("ERROR:PARSE_FAILED");
-                }
-            }
-            else if (strcmp(cmd, "GET_INFO") == 0) {
-                Serial.printf("INFO:%s,%s,%d,%d,%d,%d\n", 
-                    currentConfig.ssid, currentConfig.targetIP, 
-                    currentConfig.addressCode, currentConfig.range,
-                    currentConfig.sample_rate, currentConfig.axis_mode);
-            }
-            else if (strcmp(cmd, "PING") == 0) {
-                Serial.println("PONG");
-            }
-        } else {
-            if (cmd_buffer_idx < sizeof(cmd_buffer) - 1) {
-                cmd_buffer[cmd_buffer_idx++] = rx_byte;
-            } else {
-                cmd_buffer_idx = 0;
-            }
-        }
-    }
+void config_print(void) {
+    Serial.println("========================================");
+    Serial.println("设备配置信息:");
+    Serial.printf("  设备地址: %d\n", g_config.device_address);
+    Serial.printf("  WiFi SSID: %s\n", g_config.ssid);
+    Serial.printf("  加速度计量程: %s\n",
+        g_config.accel_fs == ACCEL_FS_2G ? "±2g" :
+        g_config.accel_fs == ACCEL_FS_4G ? "±4g" :
+        g_config.accel_fs == ACCEL_FS_8G ? "±8g" : "±16g");
+    Serial.printf("  陀螺仪量程: %s\n",
+        g_config.gyro_fs == GYRO_FS_250DPS ? "±250dps" :
+        g_config.gyro_fs == GYRO_FS_500DPS ? "±500dps" :
+        g_config.gyro_fs == GYRO_FS_1000DPS ? "±1000dps" : "±2000dps");
+    Serial.printf("  加速度计 ODR: 0x%02X\n", g_config.accel_odr);
+    Serial.printf("  陀螺仪 ODR: 0x%02X\n", g_config.gyro_odr);
+    Serial.printf("  轴模式: %s\n", g_config.axis_mode == 3 ? "三轴" : "单轴");
+    Serial.printf("  采样时长: %d 秒\n", g_config.sample_duration_sec);
+    Serial.printf("  采样间隔: %d 分钟\n", g_config.sample_interval_min);
+    Serial.printf("  速度阈值: %.2f mm/s\n", g_config.velocity_threshold);
+    Serial.printf("  峭度阈值: %.2f\n", g_config.kurtosis_threshold);
+    Serial.printf("  时间同步: %s\n", g_config.time_valid ? "有效" : "无效");
+    Serial.println("========================================");
 }

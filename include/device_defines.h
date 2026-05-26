@@ -1,120 +1,182 @@
+/**
+ * @file device_defines.h
+ * @brief 设备定义、协议结构体、硬件引脚配置
+ * @version 2.0
+ * @date 2025-05-25
+ *
+ * 基于 ESP32-S3-FH4R2 + ICM-42607-P 的振动监测边缘计算节点
+ */
+
 #ifndef DEVICE_DEFINES_H
 #define DEVICE_DEFINES_H
-#pragma pack(push,1) // 强制 1 字节对齐，工业协议必备
+
+#pragma pack(push, 1)  // 强制 1 字节对齐，工业协议必备
+
 #include <stdint.h>
 
-#define FFT_SIZE 512
+// =====================================================
+// 硬件引脚定义 (ESP32-S3 + ICM-42607-P SPI)
+// =====================================================
+#define PIN_SPI_CS      11      // SPI 片选
+#define PIN_SPI_SCK     10      // SPI 时钟
+#define PIN_SPI_MISO    8       // SPI MISO (数据输入)
+#define PIN_SPI_MOSI    9       // SPI MOSI (数据输出)
+#define PIN_INT1        7       // 传感器中断引脚
+#define PIN_INT2        6       // 传感器中断引脚2 (可选)
+#define PIN_LED         2       // 状态 LED
 
-// 硬件引脚定义 (针对 ESP32-S3)
-#define CS_VIB_PIN 11
-#define SCK_PIN 10
-#define MISO_PIN 8
-#define MOSI_PIN 9
-#define INT1_PIN 7
+// =====================================================
+// 传感器配置常量 (ICM-42607-P)
+// =====================================================
+// 加速度计量程
+#define ACCEL_FS_2G     0x03    // ±2g
+#define ACCEL_FS_4G     0x02    // ±4g
+#define ACCEL_FS_8G     0x01    // ±8g
+#define ACCEL_FS_16G    0x00    // ±16g
 
-// ----------------------------------------------------
-// 双模包头类型定义
-// ----------------------------------------------------
-#define PACKET_TYPE_RAW         0x01
-#define PACKET_TYPE_FEATURE     0x02
-#define PACKET_RETRANSMIT_FLAG  0x80
+// 陀螺仪量程
+#define GYRO_FS_250DPS  0x03    // ±250 dps
+#define GYRO_FS_500DPS  0x02    // ±500 dps
+#define GYRO_FS_1000DPS 0x01    // ±1000 dps
+#define GYRO_FS_2000DPS 0x00    // ±2000 dps
 
-// ----------------------------------------------------
-// 报警状态码（FeaturePayload.alarm_status 字段）
-// ----------------------------------------------------
-#define ALARM_STATUS_NORMAL     0x00
-#define ALARM_STATUS_RMS_WARN   0x01
-#define ALARM_STATUS_KURT_WARN  0x02
-#define ALARM_STATUS_CRITICAL   0x03
+// ODR (Output Data Rate) 配置值
+// 加速度计 ODR
+#define ACCEL_ODR_1_6KHZ    0x05    // 1.6 kHz (LN mode)
+#define ACCEL_ODR_800HZ     0x06    // 800 Hz (LN mode)
+#define ACCEL_ODR_400HZ     0x07    // 400 Hz (LP/LN mode)
+#define ACCEL_ODR_200HZ     0x08    // 200 Hz (LP/LN mode)
+#define ACCEL_ODR_100HZ     0x09    // 100 Hz (LP/LN mode)
+#define ACCEL_ODR_50HZ      0x0A    // 50 Hz (LP/LN mode)
+#define ACCEL_ODR_25HZ      0x0B    // 25 Hz (LP/LN mode)
+#define ACCEL_ODR_12_5HZ    0x0C    // 12.5 Hz (LP/LN mode)
 
-// ----------------------------------------------------
-// 全局运行模式开关
-// ----------------------------------------------------
-extern bool expert_mode;
+// 陀螺仪 ODR
+#define GYRO_ODR_1_6KHZ     0x05    // 1.6 kHz
+#define GYRO_ODR_800HZ      0x06    // 800 Hz
+#define GYRO_ODR_400HZ      0x07    // 400 Hz
+#define GYRO_ODR_200HZ      0x08    // 200 Hz
+#define GYRO_ODR_100HZ      0x09    // 100 Hz
+#define GYRO_ODR_50HZ       0x0A    // 50 Hz
+#define GYRO_ODR_25HZ       0x0B    // 25 Hz
+#define GYRO_ODR_12_5HZ     0x0C    // 12.5 Hz
 
+// =====================================================
+// 通信协议魔数定义
+// =====================================================
+#define MAGIC_UPLINK        0x5549A54D  // 上行数据包魔数
+#define MAGIC_DOWNLINK      0x4DA54955  // 下行控制包魔数
+#define TAIL_VALUE          0xA5A5      // 包尾魔数
+
+// =====================================================
+// 命令字定义
+// =====================================================
+#define CMD_FEATURE_REPORT  0x10    // 特征值上报
+#define CMD_CONTROL          0x02    // 控制指令下发
+#define CMD_ACK              0x11    // 应答包
+
+// =====================================================
+// 报警状态码
+// =====================================================
+#define ALARM_STATUS_NORMAL      0x00    // 正常
+#define ALARM_STATUS_RMS_WARN    0x01    // RMS 超标
+#define ALARM_STATUS_KURT_WARN   0x02    // 峭度超标
+#define ALARM_STATUS_CRITICAL    0x03    // 双超标（紧急）
+
+// =====================================================
+// 设备配置结构体
+// =====================================================
 typedef struct {
+    // WiFi 配置
     char ssid[32];
     char password[32];
-    char targetIP[16];
-    uint8_t addressCode;
-    uint8_t range;
-    uint16_t sample_rate;
-    uint8_t axis_mode;
-    uint16_t heartbeat_s;
-    uint16_t work_mode;     // 0:实时模式, 1:定时模式
-    uint16_t interval_m;    // 采样间隔(分钟)
-    uint16_t time_len_s;    // 采样长度(秒)
-    // 边缘智能报警阈值（上位机可远程修改，存入 Flash 持久化）
-    float rms_threshold;    // RMS 报警阈值 (g)，默认 5.0
-    float kurtosis_threshold; // 峭度报警阈值，默认 6.0
+
+    // 设备信息
+    uint8_t device_address;         // 设备地址码
+
+    // 传感器配置
+    uint8_t accel_fs;               // 加速度计量程 (ACCEL_FS_xxx)
+    uint8_t gyro_fs;                // 陀螺仪量程 (GYRO_FS_xxx)
+    uint8_t accel_odr;              // 加速度计 ODR
+    uint8_t gyro_odr;               // 陀螺仪 ODR
+    uint8_t axis_mode;              // 轴模式: 1=单轴(Z), 3=三轴
+
+    // 采样配置
+    uint16_t sample_duration_sec;   // 每次采样持续时间（秒）
+    uint16_t sample_interval_min;   // 采样间隔（分钟）
+
+    // 报警阈值
+    float velocity_threshold;       // 速度报警阈值 (mm/s)
+    float kurtosis_threshold;       // 峭度报警阈值
+
+    // 管理员密码
+    uint32_t admin_password;        // 管理员密码（默认 123456）
+
+    // 时间同步标志
+    bool time_valid;                // 时间是否已同步
 } DeviceConfig;
 
-// ----------------------------------------------------
-// 新版协议：数据上报包 (Cmd: 0x10) —— 原始波形长包
-// ----------------------------------------------------
-struct IndustrialDataPacket{
-    uint32_t header;      // 0x5549A54D (Uplink)
-    uint16_t length;      // 动态长度：单轴512，三轴768
-    uint8_t  cmd;         // 0x10
-    uint8_t  address;     // 节点地址
-    uint16_t seq_num;     // 包序号
-    uint8_t  packet_type; // 包类型：PACKET_TYPE_RAW 或 PACKET_TYPE_RAW|PACKET_RETRANSMIT_FLAG
-    uint16_t sample_rate; // 当前采样率
-    uint8_t  axis_mode;   // 1=单轴(Z), 3=三轴(XYZ)
-    uint8_t  battery;     // 电量 0-100
-    uint8_t  reserved;    // 补位字节
-    int16_t  data[384];   // 数据缓冲区
-};
+// =====================================================
+// 传感器上报特征值数据包（ESP32 → Web）
+// 固定长度 29 字节，命令字 0x10
+// =====================================================
+typedef struct {
+    uint32_t header;        // 魔数 0x5549A54D
+    uint8_t  cmd;           // 命令字 0x10
+    uint8_t  device_addr;   // 设备地址
+    uint8_t  alarm_status;  // 综合报警状态
+    uint8_t  battery;       // 电池电量 0-100
+    float    x_velocity;    // X轴速度有效值 (mm/s)
+    float    y_velocity;    // Y轴速度有效值 (mm/s)
+    float    z_velocity;    // Z轴速度有效值 (mm/s)
+    float    x_kurtosis;    // X轴峭度指标
+    float    y_kurtosis;    // Y轴峭度指标
+    float    z_kurtosis;    // Z轴峭度指标
+} FeatureReportPacket;      // 共 29 字节
 
-// ----------------------------------------------------
-// 边缘计算特征短包载荷（4 字节对齐，共 24 字节）
-// ----------------------------------------------------
-// 新增 pk_pk（峰峰值）和 alarm_status（报警状态）
-// alarm_status 让上位机一眼看出这台机器是否正常：
-//   0x00 = 绿灯（正常）
-//   0x01 = 黄灯（RMS 超标）
-//   0x02 = 橙灯（峭度超标）
-//   0x03 = 红灯（RMS+峭度双超标，紧急！）
-struct FeaturePayload {
-    float    rms;              // 均方根值 (g)
-    float    peak;             // 峰值 (g)
-    float    pk_pk;            // 峰峰值 (g) —— 波峰到波谷的全幅摆动
-    float    kurtosis;         // 皮尔逊峭度（正常=3.0）
-    uint8_t  battery_level;    // 电量 0-100
-    uint8_t  alarm_status;     // 报警状态：ALARM_STATUS_xxx
-    uint8_t  _reserved[6];    // 填充到24字节：4+4+4+4+1+1+6=24，保证4字节对齐
-};
+// =====================================================
+// 网页下发控制指令包（Web → ESP32）
+// 固定长度 17 字节，命令字 0x02
+// =====================================================
+typedef struct {
+    uint32_t header;            // 魔数 0x4DA54955
+    float    velocity_threshold;// 速度报警阈值 (mm/s)
+    float    kurtosis_threshold;// 峭度报警阈值
+    uint32_t admin_password;    // 管理员密码
+} ControlCommandPacket;         // 共 17 字节
 
-// ----------------------------------------------------
-// 新版协议：特征短包 (Cmd: 0x10, packet_type = 0x02)
-// ----------------------------------------------------
-struct FeatureDataPacket {
-    uint32_t header;        // 0x5549A54D
-    uint16_t length;        // sizeof(FeaturePayload) = 24
-    uint8_t  cmd;           // 0x10
-    uint8_t  address;       // 节点地址
-    uint16_t seq_num;       // 包序号
-    uint8_t  packet_type;   // PACKET_TYPE_FEATURE (0x02)
-    uint16_t sample_rate;   // 当前采样率
-    uint8_t  axis_mode;     // 1=单轴, 3=三轴
-    uint8_t  battery;       // 电量 0-100
-    uint8_t  reserved;      // 补位字节
-    FeaturePayload payload; // 特征载荷（24 字节）
-    uint16_t tail;          // 0xA5A5
-};
+// =====================================================
+// 传感器状态应答包（ESP32 → Web）
+// 固定长度 7 字节，命令字 0x11
+// =====================================================
+typedef struct {
+    uint32_t header;        // 魔数 0x5549A54D
+    uint8_t  cmd;           // 命令字 0x11
+    uint8_t  status;        // 执行状态: 0=成功, 1=失败
+    uint8_t  reserved;      // 保留字节
+} AckResponsePacket;        // 共 7 字节
 
-// ----------------------------------------------------
-// 新版协议：控制指令应答包 ACK (Cmd: 0x11)
-// ----------------------------------------------------
-struct AckPacket {
-    uint32_t header;      // 0x5549A54D
-    uint16_t length;      // 0x0003
-    uint8_t  cmd;         // 0x11
-    uint8_t  address;     // 节点地址
-    uint8_t  ack_cmd;     // 0x01~0x05
-    uint8_t  status;      // 0x00 成功
-    uint16_t tail;        // 0xA5A5
-};
+// =====================================================
+// CSV 数据行结构（用于历史记录）
+// 格式: 时间戳,X_速度,X_峭度,Y_速度,Y_峭度,Z_速度,Z_峭度,报警状态
+// =====================================================
+typedef struct {
+    char timestamp[20];     // "YYYY-MM-DD HH:MM:SS"
+    float x_velocity;
+    float x_kurtosis;
+    float y_velocity;
+    float y_kurtosis;
+    float z_velocity;
+    float z_kurtosis;
+    uint8_t alarm_status;
+} CSVDataRow;
 
-#pragma pack(pop) // 恢复默认对齐
-#endif
+// =====================================================
+// 全局变量声明
+// =====================================================
+extern DeviceConfig g_config;
+extern bool g_time_valid;
+
+#pragma pack(pop)
+
+#endif // DEVICE_DEFINES_H

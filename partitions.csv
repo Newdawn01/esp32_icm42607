@@ -1,0 +1,21 @@
+# Name,   Type, SubType, Offset,   Size, Flags
+# Note: if you change the partition sizes, make sure to update the
+# corresponding entries in the bootloader configuration as well
+#
+# 4MB Flash Partition Table for ESP32-S3
+# Total: 4MB = 0x400000
+#
+# Partition sizes:
+# - nvs:      24KB (0x6000) - Non-volatile storage for WiFi config, thresholds, etc.
+# - otadata:   8KB (0x2000) - OTA data for dual app slots
+# - app0:    1.2MB (0x140000) - Application slot 0
+# - app1:    1.2MB (0x140000) - Application slot 1 (OTA backup)
+# - spiffs:  1.5MB (0x180000) - LittleFS for CSV data and web files
+#
+# Total used: 24KB + 8KB + 1.2MB + 1.2MB + 1.5MB ≈ 3.93MB
+
+nvs,      data, nvs,     ,        0x6000
+otadata,  data, ota,     ,        0x2000
+app0,     app,  ota_0,   ,        0x140000
+app1,     app,  ota_1,   ,        0x140000
+spiffs,   data, spiffs,  ,        0x180000
