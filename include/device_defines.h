@@ -17,12 +17,12 @@
 // =====================================================
 // 硬件引脚定义 (ESP32-S3 + ICM-42607-P SPI)
 // =====================================================
-#define PIN_SPI_CS      11      // SPI 片选
-#define PIN_SPI_SCK     10      // SPI 时钟
-#define PIN_SPI_MISO    8       // SPI MISO (数据输入)
-#define PIN_SPI_MOSI    9       // SPI MOSI (数据输出)
-#define PIN_INT1        7       // 传感器中断引脚
-#define PIN_INT2        6       // 传感器中断引脚2 (可选)
+#define PIN_SPI_CS      13      // SPI 片选
+#define PIN_SPI_SCK     12      // SPI 时钟
+#define PIN_SPI_MISO    10       // SPI MISO (数据输入)
+#define PIN_SPI_MOSI    11       // SPI MOSI (数据输出)
+#define PIN_INT1        9       // 传感器中断引脚
+#define PIN_INT2        14       // 传感器中断引脚2 (可选)
 #define PIN_LED         2       // 状态 LED
 
 // =====================================================

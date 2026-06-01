@@ -14,23 +14,22 @@ static Preferences preferences;
 // 全局配置变量
 DeviceConfig g_config;
 
-// 默认配置
-static const DeviceConfig default_config = {
-    .ssid = "",
-    .password = "",
-    .device_address = 0,
-    .accel_fs = ACCEL_FS_16G,
-    .gyro_fs = GYRO_FS_2000DPS,
-    .accel_odr = ACCEL_ODR_800HZ,
-    .gyro_odr = GYRO_ODR_800HZ,
-    .axis_mode = 3,             // 三轴模式
-    .sample_duration_sec = 3,   // 每次采样 3 秒
-    .sample_interval_min = 1,   // 每分钟采样一次
-    .velocity_threshold = 5.0f, // 速度阈值 5 mm/s
-    .kurtosis_threshold = 6.0f, // 峭度阈值 6.0
-    .admin_password = 123456,   // 默认密码
-    .time_valid = false
-};
+// 默认配置初始化函数
+static void init_default_config(DeviceConfig* cfg) {
+    memset(cfg, 0, sizeof(DeviceConfig));
+    cfg->device_address = 0;
+    cfg->accel_fs = ACCEL_FS_16G;
+    cfg->gyro_fs = GYRO_FS_2000DPS;
+    cfg->accel_odr = ACCEL_ODR_800HZ;
+    cfg->gyro_odr = GYRO_ODR_800HZ;
+    cfg->axis_mode = 3;             // 三轴模式
+    cfg->sample_duration_sec = 3;   // 每次采样 3 秒
+    cfg->sample_interval_min = 1;   // 每分钟采样一次
+    cfg->velocity_threshold = 5.0f; // 速度阈值 5 mm/s
+    cfg->kurtosis_threshold = 6.0f; // 峭度阈值 6.0
+    cfg->admin_password = 123456;   // 默认密码
+    cfg->time_valid = false;
+}
 
 void config_init(void) {
     preferences.begin("vibe-config", false);
@@ -44,7 +43,7 @@ void config_init(void) {
     } else {
         // 配置不存在或版本不匹配，使用默认值
         Serial.printf("[%s] 使用默认配置\n", TAG);
-        memcpy(&g_config, &default_config, sizeof(DeviceConfig));
+        init_default_config(&g_config);
         config_save();
     }
 
@@ -57,7 +56,7 @@ void config_save(void) {
 }
 
 void config_reset(void) {
-    memcpy(&g_config, &default_config, sizeof(DeviceConfig));
+    init_default_config(&g_config);
     config_save();
     Serial.printf("[%s] 已恢复出厂默认配置\n", TAG);
 }

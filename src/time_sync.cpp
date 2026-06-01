@@ -8,7 +8,8 @@
 #include "config_manager.h"
 #include <Arduino.h>
 #include <time.h>
-#include <sntp.h>
+#include <esp_sntp.h>
+#include <WiFi.h>
 
 static const char *TAG = "TIME";
 

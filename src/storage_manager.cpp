@@ -9,6 +9,8 @@
 #include "time_sync.h"
 #include <LittleFS.h>
 #include <Arduino.h>
+#include <vector>
+#include <algorithm>
 
 static const char *TAG = "STORAGE";
 

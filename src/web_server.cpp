@@ -5,6 +5,7 @@
  */
 
 #include "web_server.h"
+#include "sensor_driver.h"
 #include "config_manager.h"
 #include "storage_manager.h"
 #include "time_sync.h"
@@ -12,6 +13,7 @@
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
+#include <LittleFS.h>
 
 static const char *TAG = "WEB";
 
@@ -55,7 +57,7 @@ static void on_ws_event(AsyncWebSocket *server, AsyncWebSocketClient *client,
                 JsonDocument doc;
                 DeserializationError error = deserializeJson(doc, data, len);
 
-                if (!error && doc.containsKey("epoch_time")) {
+                if (!error && !doc["epoch_time"].isNull()) {
                     uint32_t epoch_time = doc["epoch_time"];
                     time_inject_from_websocket(epoch_time);
                 }
@@ -73,13 +75,19 @@ static void on_ws_event(AsyncWebSocket *server, AsyncWebSocketClient *client,
 // =====================================================
 
 static void handle_get_realtime(AsyncWebServerRequest *request) {
-    // 返回当前特征值（JSON）
+    // 返回当前加速度值（JSON）
+    float ax, ay, az;
+    sensor_read_accel(&ax, &ay, &az);
+
     JsonDocument doc;
     doc["device_addr"] = g_config.device_address;
     doc["velocity_threshold"] = g_config.velocity_threshold;
     doc["kurtosis_threshold"] = g_config.kurtosis_threshold;
     doc["time_valid"] = g_config.time_valid;
-    doc["battery"] = 100;  // 假设满电
+    doc["battery"] = 100;
+    doc["ax"] = ax;
+    doc["ay"] = ay;
+    doc["az"] = az;
 
     String response;
     serializeJson(doc, response);
@@ -110,28 +118,28 @@ static void handle_post_config(AsyncWebServerRequest *request, uint8_t *data, si
     }
 
     // 更新配置
-    if (doc.containsKey("velocity_threshold")) {
+    if (!doc["velocity_threshold"].isNull()) {
         g_config.velocity_threshold = doc["velocity_threshold"];
     }
-    if (doc.containsKey("kurtosis_threshold")) {
+    if (!doc["kurtosis_threshold"].isNull()) {
         g_config.kurtosis_threshold = doc["kurtosis_threshold"];
     }
-    if (doc.containsKey("accel_fs")) {
+    if (!doc["accel_fs"].isNull()) {
         g_config.accel_fs = doc["accel_fs"];
     }
-    if (doc.containsKey("gyro_fs")) {
+    if (!doc["gyro_fs"].isNull()) {
         g_config.gyro_fs = doc["gyro_fs"];
     }
-    if (doc.containsKey("accel_odr")) {
+    if (!doc["accel_odr"].isNull()) {
         g_config.accel_odr = doc["accel_odr"];
     }
-    if (doc.containsKey("gyro_odr")) {
+    if (!doc["gyro_odr"].isNull()) {
         g_config.gyro_odr = doc["gyro_odr"];
     }
-    if (doc.containsKey("sample_duration_sec")) {
+    if (!doc["sample_duration_sec"].isNull()) {
         g_config.sample_duration_sec = doc["sample_duration_sec"];
     }
-    if (doc.containsKey("sample_interval_min")) {
+    if (!doc["sample_interval_min"].isNull()) {
         g_config.sample_interval_min = doc["sample_interval_min"];
     }
 
@@ -201,28 +209,42 @@ static void handle_get_scan(AsyncWebServerRequest *request) {
 }
 
 static void handle_post_wifi(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-    JsonDocument doc;
-    DeserializationError error = deserializeJson(doc, data, len);
+    Serial.printf("[%s] handle_post_wifi called, len=%zu\n", TAG, len);
 
-    if (error) {
-        request->send(400, "text/plain", "JSON 解析错误");
-        return;
+    // 兼容两种格式: JSON 和 application/x-www-form-urlencoded
+    String ssid_str, pass_str;
+
+    if (request->hasParam("ssid", true)) {
+        // 表单格式
+        ssid_str = request->getParam("ssid", true)->value();
+        pass_str = request->hasParam("password", true) ? request->getParam("password", true)->value() : "";
+        Serial.printf("[%s] Form format: SSID=[%s]\n", TAG, ssid_str.c_str());
+    } else {
+        // JSON 格式
+        JsonDocument doc;
+        DeserializationError error = deserializeJson(doc, data, len);
+        if (error) {
+            Serial.printf("[%s] JSON parse error: %s\n", TAG, error.c_str());
+            request->send(400, "text/plain", "JSON 解析错误");
+            return;
+        }
+        if (doc["ssid"].isNull()) {
+            request->send(400, "text/plain", "缺少 ssid");
+            return;
+        }
+        ssid_str = (const char *)doc["ssid"];
+        pass_str = doc["password"] | "";
+        Serial.printf("[%s] JSON format: SSID=[%s]\n", TAG, ssid_str.c_str());
     }
 
-    if (!doc.containsKey("ssid") || !doc.containsKey("password")) {
-        request->send(400, "text/plain", "缺少 ssid 或 password");
-        return;
-    }
-
-    // 保存 WiFi 配置
-    strlcpy(g_config.ssid, doc["ssid"], sizeof(g_config.ssid));
-    strlcpy(g_config.password, doc["password"], sizeof(g_config.password));
+    strlcpy(g_config.ssid, ssid_str.c_str(), sizeof(g_config.ssid));
+    strlcpy(g_config.password, pass_str.c_str(), sizeof(g_config.password));
     config_save();
+    Serial.printf("[%s] WiFi config saved to NVS\n", TAG);
 
-    request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"WiFi 配置已保存，设备将重启\"}");
+    request->send(200, "text/plain", "OK");
 
-    // 延迟重启
-    delay(1000);
+    delay(500);
     ESP.restart();
 }
 
@@ -262,16 +284,31 @@ void web_server_start(void) {
     ws->onEvent(on_ws_event);
     server->addHandler(ws);
 
-    // 静态文件服务
-    server->serveStatic("/", LittleFS, "/www/").setDefaultFile("index.html");
-
     // API 路由
     server->on("/api/realtime", HTTP_GET, handle_get_realtime);
     server->on("/api/history", HTTP_GET, handle_get_history);
     server->on("/api/config", HTTP_POST, NULL, NULL, handle_post_config);
     server->on("/api/status", HTTP_GET, handle_get_status);
     server->on("/api/scan", HTTP_GET, handle_get_scan);
-    server->on("/api/wifi", HTTP_POST, NULL, NULL, handle_post_wifi);
+    server->on("/api/wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
+        Serial.printf("[%s] GET /api/wifi called\n", TAG);
+        if (!request->hasParam("ssid")) {
+            request->send(400, "text/plain", "Missing ssid parameter");
+            return;
+        }
+        String ssid = request->getParam("ssid")->value();
+        String password = request->hasParam("password") ? request->getParam("password")->value() : "";
+        Serial.printf("[%s] WiFi config: SSID=[%s] PASS=[%s]\n", TAG, ssid.c_str(), password.c_str());
+
+        strlcpy(g_config.ssid, ssid.c_str(), sizeof(g_config.ssid));
+        strlcpy(g_config.password, password.c_str(), sizeof(g_config.password));
+        config_save();
+        Serial.printf("[%s] WiFi config saved to NVS\n", TAG);
+
+        request->send(200, "text/html", "<h3>配置已保存，设备重启中...</h3><p>等待约30秒后检查 VIBE_SENSOR_AP 是否消失</p>");
+        delay(500);
+        ESP.restart();
+    });
 
     // 配网页面（AP 模式）
     server->on("/config", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -283,40 +320,81 @@ void web_server_start(void) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>振动传感器配网</title>
     <style>
-        body { font-family: Arial; max-width: 400px; margin: 50px auto; padding: 20px; }
-        h1 { color: #333; }
-        input { width: 100%; padding: 10px; margin: 10px 0; box-sizing: border-box; }
-        button { width: 100%; padding: 12px; background: #007bff; color: white; border: none; cursor: pointer; }
+        body { font-family: Arial, sans-serif; max-width: 400px; margin: 40px auto; padding: 20px; background: #f5f5f5; }
+        h1 { color: #333; font-size: 20px; }
+        .step { background: #e8f4f8; border-left: 4px solid #2196F3; padding: 12px; margin: 10px 0; border-radius: 4px; font-size: 14px; }
+        .tip { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px; margin: 10px 0; border-radius: 4px; font-size: 14px; }
+        .ok { background: #d4edda; border-left: 4px solid #28a745; padding: 12px; margin: 10px 0; border-radius: 4px; font-size: 14px; }
+        .err { background: #f8d7da; border-left: 4px solid #dc3545; padding: 12px; margin: 10px 0; border-radius: 4px; font-size: 14px; }
+        label { display: block; margin-top: 10px; font-weight: bold; font-size: 14px; }
+        input { width: 100%; padding: 10px; margin: 5px 0 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; font-size: 16px; }
+        button { width: 100%; padding: 12px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; margin-top: 5px; }
         button:hover { background: #0056b3; }
+        button:disabled { background: #999; cursor: not-allowed; }
+        #status { margin-top: 15px; padding: 12px; border-radius: 4px; display: none; font-size: 14px; }
     </style>
 </head>
 <body>
     <h1>振动传感器配网</h1>
+    <div class="tip"><b>重要：</b>请确保手机已关闭移动数据，仅通过本热点 VIBE_SENSOR_AP 联网</div>
     <form id="wifiForm">
-        <label>WiFi 名称:</label>
-        <input type="text" id="ssid" required>
+        <label>WiFi 名称 (2.4GHz):</label>
+        <input type="text" id="ssid" placeholder="输入 2.4G WiFi 名称" required>
         <label>WiFi 密码:</label>
-        <input type="password" id="password">
-        <button type="submit">保存并连接</button>
+        <input type="password" id="password" placeholder="输入 WiFi 密码">
+        <button type="submit" id="btn">保存并连接</button>
     </form>
+    <div id="status"></div>
+    <div id="result" style="display:none;">
+        <div class="step"><b>提交后请按以下步骤判断结果：</b><br>
+        1. 等待约 30-45 秒<br>
+        2. 如果 <b>VIBE_SENSOR_AP 热点消失</b> → <span style="color:green;">连接成功</span>，传感器已加入你家 WiFi<br>
+        3. 如果 <b>VIBE_SENSOR_AP 重新出现</b> → <span style="color:red;">连接失败</span>，检查密码或 WiFi 是否为 2.4GHz<br>
+        4. 设备 LED 闪烁: <b>慢闪(1s)</b>=已连网, <b>快闪(200ms)</b>=AP等待配网</div>
+        <div class="ok">连接成功后，在上位机软件输入传感器 IP 即可接收数据（IP 可从串口输出查看）</div>
+    </div>
     <script>
+        const btn = document.getElementById('btn');
+        const statusDiv = document.getElementById('status');
+        const resultDiv = document.getElementById('result');
         document.getElementById('wifiForm').onsubmit = async (e) => {
             e.preventDefault();
             const ssid = document.getElementById('ssid').value;
             const password = document.getElementById('password').value;
-            const res = await fetch('/api/wifi', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ssid, password})
-            });
-            const data = await res.json();
-            alert(data.message);
+            btn.disabled = true;
+            btn.textContent = '正在保存...';
+            statusDiv.className = 'info';
+            statusDiv.textContent = '正在发送配置...';
+            statusDiv.style.display = 'block';
+            // GET 方式提交（ESPAsyncWebServer 最可靠的通信方式）
+            const url = '/api/wifi?ssid=' + encodeURIComponent(ssid) + '&password=' + encodeURIComponent(password);
+            try {
+                const res = await fetch(url);
+                if (res.ok) {
+                    statusDiv.className = 'ok';
+                    statusDiv.textContent = '配置已保存！设备正在重启连接 WiFi，请等待约30秒...';
+                    statusDiv.style.display = 'block';
+                }
+            } catch (err) {
+                // 设备重启后连接断开，fetch会失败，这是正常现象
+            }
+            btn.textContent = '已发送';
+            resultDiv.style.display = 'block';
         };
     </script>
 </body>
 </html>
         )";
         request->send(200, "text/html", html);
+    });
+
+    // 静态文件服务 — 从 LittleFS 根目录服务 index.html
+    // 文件不存在时自动降级到内联页面
+    server->serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
+
+    // 根路径回退（当 LittleFS 没有 index.html 时）
+    server->on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->redirect("/config");
     });
 
     // 启动服务器

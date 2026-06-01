@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>振动监测系统</title>
+<meta name="description" content="ESP32 ICM42607 振动传感器实时监测系统">
+<meta name="theme-color" content="#0066cc">
+<script>const DEV_MODE = true;</script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;background:#f5f7fa;color:#333;min-height:100vh;-webkit-font-smoothing:antialiased}
+
+header{background:#fff;padding:14px 24px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ecf1;box-shadow:0 1px 3px rgba(0,0,0,.05);position:sticky;top:0;z-index:50}
+header h1{font-size:20px;color:#1a1a2e;font-weight:700}
+header .sub{font-size:12px;color:#999;margin-top:2px}
+.btn{background:#f0f2f5;color:#333;border:1px solid #d0d5dd;padding:8px 18px;border-radius:8px;cursor:pointer;font-size:13px;transition:all .2s;font-weight:500;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.btn:hover{background:#e5e8eb;border-color:#b0b5bd}
+.btn:focus-visible{outline:2px solid #0066cc;outline-offset:2px}
+.btn.primary{background:#0066cc;color:#fff;border-color:#0066cc}
+.btn.primary:hover{background:#0055aa}
+.btn.primary:active{background:#004499;transform:scale(.97)}
+.btn.primary:disabled{background:#99bbdd;border-color:#99bbdd;cursor:not-allowed;transform:none}
+
+.status-bar{display:flex;gap:16px;padding:10px 24px;font-size:13px;color:#666;background:#fff;border-bottom:1px solid #e8ecf1;flex-wrap:wrap}
+.status-bar span{display:flex;align-items:center;gap:4px}
+.status-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
+.status-dot.green{background:#28a745;animation:pulse 2s infinite}
+.status-dot.gray{background:#ccc}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+
+#deviceGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;padding:20px 24px;max-width:1400px;margin:0 auto}
+.device-card{background:#fff;border-radius:12px;padding:20px;border:1px solid #e8ecf1;cursor:pointer;transition:all .3s cubic-bezier(.4,0,.2,1);position:relative;box-shadow:0 1px 4px rgba(0,0,0,.04)}
+.device-card:hover{transform:translateY(-2px);border-color:#0066cc;box-shadow:0 4px 16px rgba(0,102,204,.1)}
+.device-card:focus-visible{outline:2px solid #0066cc;outline-offset:2px;transform:translateY(-2px)}
+.device-card:active{transform:translateY(0);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.device-card.offline{opacity:.55}
+.device-card .card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.device-card .dev-name{font-size:16px;font-weight:600;color:#1a1a2e}
+.device-card .dev-ip{font-size:12px;color:#999;margin-top:2px}
+.device-card .dev-status{font-size:12px;padding:3px 10px;border-radius:12px;background:#e8f5e9;color:#28a745;font-weight:500}
+.device-card .dev-status.offline{background:#fbe9e7;color:#dc3545}
+.alarm-bar{height:4px;border-radius:2px;margin-bottom:16px;background:#e8ecf1;transition:.3s}
+.alarm-bar.warn{background:#ff9800}
+.alarm-bar.critical{background:#dc3545;animation:alarmPulse .8s infinite}
+@keyframes alarmPulse{0%,100%{opacity:1}50%{opacity:.4}}
+.metric-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.metric-item{text-align:center;padding:10px 6px;background:#f8f9fb;border-radius:8px;transition:background .2s}
+.metric-item .label{font-size:11px;color:#999;margin-bottom:2px}
+.metric-item .value{font-size:20px;font-weight:700;color:#333;font-variant-numeric:tabular-nums}
+.metric-item .unit{font-size:11px;color:#aaa;margin-top:1px}
+.empty-state{text-align:center;padding:80px 20px;color:#999;grid-column:1/-1}
+.empty-state h2{font-size:22px;margin-bottom:10px;color:#666}
+.empty-state p{font-size:14px;line-height:2;color:#999}
+
+#detailPage{position:fixed;top:0;left:0;width:100%;height:100%;background:#f5f7fa;z-index:100;overflow-y:auto;transform:translateX(100%);transition:transform .3s cubic-bezier(.4,0,.2,1)}
+#detailPage.open{transform:translateX(0)}
+.detail-header{background:#fff;padding:14px 24px;display:flex;align-items:center;gap:12px;border-bottom:1px solid #e8ecf1;box-shadow:0 1px 3px rgba(0,0,0,.05);position:sticky;top:0;z-index:50}
+.detail-header .back-btn{background:none;border:none;color:#0066cc;font-size:22px;cursor:pointer;padding:8px;border-radius:6px;touch-action:manipulation;line-height:1}
+.detail-header .back-btn:hover{background:#f0f2f5}
+.detail-header .back-btn:focus-visible{outline:2px solid #0066cc;outline-offset:2px}
+.detail-header .dev-info .dn{font-size:16px;font-weight:600;color:#1a1a2e}
+.detail-header .dev-info .di{font-size:12px;color:#999}
+.detail-header .conn-status{font-size:12px;padding:4px 12px;border-radius:12px;font-weight:500}
+.detail-header .conn-status.online{background:#e8f5e9;color:#28a745}
+.detail-header .conn-status.offline{background:#fbe9e7;color:#dc3545}
+.detail-content{padding:20px 24px;max-width:1000px;margin:0 auto}
+
+/* 参数表格：3行(轴) × 5列(参数) */
+.param-table{background:#fff;border-radius:12px;border:1px solid #e8ecf1;overflow:hidden;margin-bottom:20px}
+.param-header,.param-row{display:grid;grid-template-columns:40px repeat(5,1fr);align-items:stretch}
+.param-header{background:#f8f9fb;border-bottom:1px solid #e8ecf1}
+.param-header .param-col{padding:8px 2px;text-align:center;font-size:10px;color:#999;font-weight:600;line-height:1.4;border-right:1px solid #f0f0f0}
+.param-header .param-col:last-child{border-right:none}
+.param-header .param-col .u{font-weight:400;color:#bbb}
+.param-row{border-bottom:1px solid #f0f0f0}
+.param-row:last-child{border-bottom:none}
+.param-axis{display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;background:#f8f9fb;border-right:1px solid #e8ecf1}
+.param-row.x .param-axis{color:#e74c3c;background:#fdf2f2}
+.param-row.y .param-axis{color:#f39c12;background:#fdf8f0}
+.param-row.z .param-axis{color:#3498db;background:#f0f6fd}
+.param-cell{display:flex;align-items:center;justify-content:center;padding:10px 2px;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;border-right:1px solid #f5f5f5}
+.param-cell:last-child{border-right:none}
+.param-row.x .param-cell{color:#e74c3c}
+.param-row.y .param-cell{color:#f39c12}
+.param-row.z .param-cell{color:#3498db}
+.tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
+.tab{padding:7px 16px;border-radius:8px;background:#fff;border:1px solid #d0d5dd;color:#666;cursor:pointer;font-size:13px;transition:all .2s;font-weight:500;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.tab.active{background:#0066cc;color:#fff;border-color:#0066cc}
+.tab:hover:not(.active){background:#f0f2f5}
+.tab:focus-visible{outline:2px solid #0066cc;outline-offset:2px}
+.tab.alarm-flash{animation:tabAlarm .8s infinite;background:#fff0f0!important;border-color:#ffcccc!important;color:#dc3545!important}
+@keyframes tabAlarm{0%,100%{opacity:1}50%{opacity:.4}}
+.chart-area{background:#fff;border-radius:12px;padding:20px;border:1px solid #e8ecf1;min-height:320px}
+.chart-area .chart-title{font-size:13px;color:#666;text-align:center;margin-bottom:12px;font-weight:500}
+#chart{min-height:280px;position:relative}
+#chart canvas{max-width:100%}
+.chart-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;height:280px;color:#999}
+.chart-empty .icon{font-size:32px;margin-bottom:8px;opacity:.5}
+
+/* Waveform section */
+.waveform-section{margin-top:24px}
+.wf-toolbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.wf-toolbar .wf-title{font-size:14px;font-weight:600;color:#1a1a2e;margin-right:auto}
+.wf-toolbar select{padding:6px 10px;border:1px solid #d0d5dd;border-radius:8px;font-size:13px;background:#fff;font-family:inherit;cursor:pointer}
+.wf-toolbar select:focus{outline:none;border-color:#0066cc}
+.wf-area{background:#fff;border-radius:12px;padding:16px;border:1px solid #e8ecf1;min-height:280px;position:relative}
+.wf-area canvas{display:block;width:100%}
+.wf-status{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;color:#999}
+.wf-status .icon{font-size:28px;margin-bottom:6px;opacity:.5}
+
+/* Control panel */
+.ctrl-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.3);z-index:149;display:none}
+.ctrl-overlay.show{display:block}
+.ctrl-panel{position:fixed;top:0;right:0;width:320px;max-width:90vw;height:100%;background:#fff;z-index:150;transform:translateX(100%);transition:transform .3s cubic-bezier(.4,0,.2,1);box-shadow:-2px 0 12px rgba(0,0,0,.1);overflow-y:auto;padding:24px}
+.ctrl-panel.open{transform:translateX(0)}
+.ctrl-panel h2{font-size:16px;margin-bottom:20px;color:#1a1a2e;font-weight:600}
+.ctrl-panel .field{margin-bottom:16px}
+.ctrl-panel .field label{display:block;font-size:12px;color:#999;margin-bottom:4px;font-weight:500}
+.ctrl-panel .field input{width:100%;padding:8px 12px;border:1px solid #d0d5dd;border-radius:8px;font-size:14px;font-family:inherit;background:#fff}
+.ctrl-panel .field input:focus{outline:none;border-color:#0066cc;box-shadow:0 0 0 3px rgba(0,102,204,.1)}
+.ctrl-panel .hint{font-size:11px;color:#aaa;margin-top:4px}
+.ctrl-panel .btn-row{display:flex;gap:8px;margin-top:20px}
+.ctrl-panel .btn-row .btn{flex:1}
+
+.notification{position:fixed;bottom:24px;right:24px;background:#fff;border:1px solid #e8ecf1;border-radius:10px;padding:12px 20px;font-size:13px;z-index:200;opacity:0;transform:translateY(20px);transition:all .3s cubic-bezier(.4,0,.2,1);box-shadow:0 4px 12px rgba(0,0,0,.1);max-width:320px}
+.notification.show{opacity:1;transform:translateY(0)}
+.notification.error{border-color:#dc3545;color:#dc3545}
+.notification.success{border-color:#28a745;color:#28a745}
+
+@media(max-width:768px){
+  header{padding:12px 16px}
+  header h1{font-size:17px}
+  .status-bar{padding:8px 16px;gap:10px;font-size:12px}
+  #deviceGrid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;padding:16px}
+  .device-card{padding:16px}
+  .detail-content{padding:16px}
+  .param-cell{font-size:13px;padding:8px 2px}
+  .param-header .param-col{font-size:9px;padding:6px 2px}
+  .tabs{gap:4px}
+  .tab{padding:6px 12px;font-size:12px}
+}
+@media(max-width:480px){
+  #deviceGrid{grid-template-columns:1fr;padding:12px}
+  .param-cell{font-size:12px;padding:6px 1px}
+  .param-header .param-col{font-size:8px;padding:4px 1px}
+  .param-axis{font-size:12px;width:30px}
+  .param-header,.param-row{grid-template-columns:30px repeat(5,1fr)}
+  .metric-row{grid-template-columns:1fr}
+  .detail-header{padding:10px 12px}
+  .detail-header .back-btn{font-size:24px;padding:6px 10px}
+  .chart-area{padding:12px;min-height:260px}
+  #chart{min-height:220px}
+}
+@supports(padding:env(safe-area-inset-bottom)){
+  .notification{bottom:calc(24px + env(safe-area-inset-bottom))}
+}
+</style>
+</head>
+<body>
+
+<header role="banner">
+  <div>
+    <h1>📊 振动监测系统</h1>
+    <div class="sub" id="devCount" aria-live="polite">就绪</div>
+  </div>
+  <div class="actions" style="display:flex;gap:8px">
+    <button class="btn" id="ctrlBtn" onclick="toggleControlPanel()" aria-label="参数设置" title="参数设置">⚙️ 设置</button>
+    <button class="btn primary" id="scanBtn" onclick="scanNetwork()" aria-label="扫描局域网设备">🔍 扫描设备</button>
+  </div>
+</header>
+
+<div class="status-bar" id="statusBar" role="status" aria-live="polite">
+  <span class="status-dot green" id="statusDot" aria-hidden="true"></span>
+  <span id="scanStatus">就绪</span>
+  <span>· 发现 <b id="foundCount">0</b> 个传感器</span>
+  <span style="margin-left:auto;font-size:11px;color:#ccc" id="devModeLabel"></span>
+</div>
+
+<main id="deviceGrid" role="main" aria-label="设备列表">
+  <div class="empty-state" id="emptyState">
+    <h2>点击「扫描设备」发现传感器</h2>
+    <p>确保传感器已连接到同一局域网<br>每个传感器会广播自己的代号和 IP 地址</p>
+  </div>
+</main>
+
+<!-- Detail Page -->
+<div id="detailPage" role="dialog" aria-label="设备详情" aria-modal="true">
+  <div class="detail-header">
+    <button class="back-btn" onclick="closeDetail()" aria-label="返回设备列表" title="返回">←</button>
+    <div class="dev-info">
+      <div class="dn" id="detailName">--</div>
+      <div class="di" id="detailIP">--</div>
+    </div>
+    <div style="margin-left:auto"><span class="conn-status online" id="detailConn">● 实时</span></div>
+  </div>
+  <div class="detail-content">
+    <!-- 参数表格：3行(轴) × 5列(参数) -->
+    <div class="param-table" role="table" aria-label="三轴五参数实时数据">
+      <div class="param-header" role="row">
+        <div class="param-axis" role="columnheader"></div>
+        <div class="param-col" role="columnheader">位移峰峰值<br><span class="u">μm</span></div>
+        <div class="param-col" role="columnheader">速度有效值<br><span class="u">mm/s</span></div>
+        <div class="param-col" role="columnheader">加速度峰值<br><span class="u">g</span></div>
+        <div class="param-col" role="columnheader">峭度</div>
+        <div class="param-col" role="columnheader">波峰系数</div>
+      </div>
+      <div class="param-row x" role="row">
+        <div class="param-axis" role="rowheader">X</div>
+        <div class="param-cell" role="cell" id="ddx">--</div>
+        <div class="param-cell" role="cell" id="dvx">--</div>
+        <div class="param-cell" role="cell" id="dax">--</div>
+        <div class="param-cell" role="cell" id="dkx">--</div>
+        <div class="param-cell" role="cell" id="dcx">--</div>
+      </div>
+      <div class="param-row y" role="row">
+        <div class="param-axis" role="rowheader">Y</div>
+        <div class="param-cell" role="cell" id="ddy">--</div>
+        <div class="param-cell" role="cell" id="dvy">--</div>
+        <div class="param-cell" role="cell" id="day">--</div>
+        <div class="param-cell" role="cell" id="dky">--</div>
+        <div class="param-cell" role="cell" id="dcy">--</div>
+      </div>
+      <div class="param-row z" role="row">
+        <div class="param-axis" role="rowheader">Z</div>
+        <div class="param-cell" role="cell" id="ddz">--</div>
+        <div class="param-cell" role="cell" id="dvz">--</div>
+        <div class="param-cell" role="cell" id="daz">--</div>
+        <div class="param-cell" role="cell" id="dkz">--</div>
+        <div class="param-cell" role="cell" id="dcz">--</div>
+      </div>
+    </div>
+    <!-- 图表切换 -->
+    <div class="tabs" id="axisTabs" role="tablist" aria-label="选择轴向">
+      <span class="tab active" onclick="setAxis(0,this)" role="tab" aria-selected="true" tabindex="0">X 轴</span>
+      <span class="tab" onclick="setAxis(1,this)" role="tab" aria-selected="false" tabindex="-1">Y 轴</span>
+      <span class="tab" onclick="setAxis(2,this)" role="tab" aria-selected="false" tabindex="-1">Z 轴</span>
+    </div>
+    <div class="tabs" id="paramTabs" role="tablist" aria-label="选择参数">
+      <span class="tab active" onclick="setParam('velocity',this)" role="tab" aria-selected="true" tabindex="0">速度有效值</span>
+      <span class="tab" onclick="setParam('kurtosis',this)" role="tab" aria-selected="false" tabindex="-1">峭度</span>
+      <span class="tab" onclick="setParam('displacement',this)" role="tab" aria-selected="false" tabindex="-1">位移峰峰值</span>
+      <span class="tab" onclick="setParam('accel',this)" role="tab" aria-selected="false" tabindex="-1">加速度峰值</span>
+      <span class="tab" onclick="setParam('crest',this)" role="tab" aria-selected="false" tabindex="-1">波峰系数</span>
+    </div>
+    <div class="chart-area" aria-label="趋势图表">
+      <div class="chart-title" id="chartLabel">X 轴 — 速度有效值趋势</div>
+      <div id="chart"></div>
+    </div>
+    <!-- 时域波形 -->
+    <div class="waveform-section" aria-label="时域波形采集">
+      <div class="wf-toolbar">
+        <span class="wf-title">📡 时域波形</span>
+        <select id="wfAxis" aria-label="选择轴向">
+          <option value="0">X 轴</option>
+          <option value="1">Y 轴</option>
+          <option value="2">Z 轴</option>
+        </select>
+        <select id="wfDuration" aria-label="采集时长">
+          <option value="200">200 ms</option>
+          <option value="500" selected>500 ms</option>
+          <option value="1000">1 s</option>
+        </select>
+        <button class="btn primary" id="wfBtn" onclick="collectWaveform()">采集波形</button>
+      </div>
+      <div class="wf-area" id="wfArea">
+        <canvas id="wfCanvas" style="display:none"></canvas>
+        <div class="wf-status" id="wfStatus">
+          <div class="icon">📊</div>
+          <div>点击「采集波形」获取原始加速度时域数据</div>
+          <div style="font-size:11px;color:#bbb;margin-top:4px">接口: GET /api/waveform?axis=&ms=</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Control Panel -->
+<div class="ctrl-overlay" id="ctrlOverlay" onclick="closeControlPanel()"></div>
+<div class="ctrl-panel" id="ctrlPanel">
+  <h2>⚙️ 参数设置</h2>
+  <div class="field">
+    <label>速度报警阈值 (mm/s)</label>
+    <input type="number" id="cfgVelThr" value="5.0" step="0.1" min="0">
+  </div>
+  <div class="field">
+    <label>峭度报警阈值</label>
+    <input type="number" id="cfgKurtThr" value="10.0" step="0.1" min="0">
+  </div>
+  <div class="field">
+    <label>管理员密码（4位数字）</label>
+    <input type="password" id="cfgPwd" maxlength="4" pattern="[0-9]{4}" placeholder="1234" inputmode="numeric">
+    <div class="hint">固件默认密码：1234</div>
+  </div>
+  <div class="btn-row">
+    <button class="btn" onclick="closeControlPanel()">取消</button>
+    <button class="btn primary" onclick="sendThresholds()">下发配置</button>
+  </div>
+</div>
+
+<script>
+const DEV = typeof DEV_MODE !== 'undefined' && DEV_MODE;
+if (DEV) document.getElementById('devModeLabel').textContent = '⚡ 开发模式';
+
+// ============= State =============
+const DEVICES = {};
+const HISTORY = {};
+let selectedAxis = 0, selectedParam = 'velocity';
+let currentDetailIP = null, detailWS = null, detailUpdateTimer = null;
+let mockTimers = [];
+let velThreshold = 5.0, kurtThreshold = 10.0;
+const CACHE_KEY = 'vibe_devices';
+
+// ============= Simple Canvas Chart =============
+class SimpleChart {
+  constructor(container) {
+    this.container = container;
+    this.canvas = document.createElement('canvas');
+    this.canvas.style.display = 'block';
+    this.ctx = this.canvas.getContext('2d');
+    container.innerHTML = '';
+    container.appendChild(this.canvas);
+    this._lastW = 0; this._lastH = 0;
+    this._lastData = null;
+    this._resize();
+    this._ro = new ResizeObserver(() => { this._resize(); if (this._lastData) this._draw(); });
+    this._ro.observe(container);
+  }
+  _resize() {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.floor(rect.width), h = 280;
+    if (w === this._lastW && h === this._lastH) return;
+    this._lastW = w; this._lastH = h;
+    const dpr = window.devicePixelRatio || 1;
+    this.w = w; this.h = h;
+    this.canvas.width = w * dpr; this.canvas.height = h * dpr;
+    this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  setData(timeArr, valueArr, label, color) {
+    this._lastData = { timeArr, valueArr, label, color };
+    this._draw();
+  }
+  _draw() {
+    const { timeArr, valueArr, label, color } = this._lastData;
+    const ctx = this.ctx, w = this.w, h = this.h;
+    const pad = { top: 20, right: 20, bottom: 30, left: 50 };
+    const cw = w - pad.left - pad.right, ch = h - pad.top - pad.bottom;
+    ctx.clearRect(0, 0, w, h);
+    if (!timeArr.length || !valueArr.length) return;
+    let minV = Infinity, maxV = -Infinity;
+    for (const v of valueArr) { if (v < minV) minV = v; if (v > maxV) maxV = v; }
+    if (minV === maxV) { minV -= 1; maxV += 1; }
+    const range = maxV - minV; minV -= range * 0.1; maxV += range * 0.1;
+    const tMin = timeArr[0], tMax = timeArr[timeArr.length - 1], tRange = tMax - tMin || 1;
+    ctx.strokeStyle = '#f0f0f0'; ctx.lineWidth = 1;
+    for (let i = 0; i <= 5; i++) {
+      const y = pad.top + (ch * i / 5);
+      ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke();
+      ctx.fillStyle = '#999'; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
+      ctx.fillText((maxV - (maxV - minV) * i / 5).toFixed(1), pad.left - 8, y + 4);
+    }
+    ctx.fillStyle = '#999'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
+    const step = Math.max(1, Math.floor(timeArr.length / 6));
+    for (let i = 0; i < timeArr.length; i += step) {
+      const x = pad.left + ((timeArr[i] - tMin) / tRange) * cw;
+      ctx.fillText(new Date(timeArr[i] * 1000).toLocaleTimeString('zh-CN', { hour12: false }), x, h - 8);
+    }
+    ctx.beginPath(); ctx.moveTo(pad.left, pad.top + ch);
+    for (let i = 0; i < valueArr.length; i++) {
+      ctx.lineTo(pad.left + ((timeArr[i] - tMin) / tRange) * cw, pad.top + ch - ((valueArr[i] - minV) / (maxV - minV)) * ch);
+    }
+    ctx.lineTo(pad.left + cw, pad.top + ch); ctx.closePath();
+    ctx.fillStyle = color + '15'; ctx.fill();
+    ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    for (let i = 0; i < valueArr.length; i++) {
+      const x = pad.left + ((timeArr[i] - tMin) / tRange) * cw;
+      const y = pad.top + ch - ((valueArr[i] - minV) / (maxV - minV)) * ch;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  destroy() { if (this._ro) this._ro.disconnect(); this.container.innerHTML = ''; }
+}
+
+let chartInst = null;
+
+// ============= localStorage =============
+function saveDevicesToCache() {
+  const list = Object.values(DEVICES).map(d => ({ ip: d.ip, name: d.name, addr: d.addr }));
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch(e) {}
+}
+function loadDevicesFromCache() {
+  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch(e) { return []; }
+}
+
+// ============= Mock Data =============
+if (DEV) {
+  const names = ['振动传感器-01', '振动传感器-02', '振动传感器-03'];
+  const ips = ['192.168.1.101', '192.168.1.102', '192.168.1.103'];
+  setTimeout(() => {
+    for (let i = 0; i < 3; i++) {
+      addDeviceCard(ips[i], names[i], i+1);
+      DEVICES[ips[i]] = { name: names[i], addr: i+1, ip: ips[i] };
+      mockWS(ips[i]);
+    }
+    document.getElementById('foundCount').textContent = '3';
+    document.getElementById('devCount').textContent = '发现 3 个传感器';
+    document.getElementById('scanStatus').textContent = '扫描完成（模拟）';
+    const e = document.getElementById('emptyState'); if (e) e.remove();
+    notify('模拟设备已加载', false);
+  }, 1500);
+}
+
+function mockWS(ip) {
+  const timer = setInterval(() => {
+    const alarm = Math.random() > 0.85 ? (Math.random() > 0.5 ? 3 : 1) : 0;
+    const vx = +(Math.random() * 8), vy = +(Math.random() * 8), vz = +(Math.random() * 8);
+    const kx = +(2.5 + Math.random() * 15), ky = +(2.5 + Math.random() * 15), kz = +(2.5 + Math.random() * 15);
+    const vf = Math.sqrt(vx*vx + vy*vy + vz*vz);
+    const kf = Math.sqrt(kx*kx + ky*ky + kz*kz);
+    const s = ip.replace(/\./g,'-');
+    const elVf = document.getElementById('mvf-'+s); if(elVf) elVf.textContent = vf.toFixed(2);
+    const elKf = document.getElementById('mkf-'+s); if(elKf) elKf.textContent = kf.toFixed(1);
+    const bars = document.getElementById('abar-'+s);
+    if(bars){ bars.className='alarm-bar'; if(alarm===3)bars.classList.add('critical'); else if(alarm)bars.classList.add('warn'); }
+    if (!HISTORY[ip]) HISTORY[ip] = { time:[], v:[], k:[], d:[] };
+    const t = Date.now()/1000;
+    HISTORY[ip].time.push(t);
+    HISTORY[ip].v.push([vx, vy, vz]);
+    HISTORY[ip].k.push([kx, ky, kz]);
+    HISTORY[ip].d.push([vx*9, vy*9, vz*9]); // 位移近似
+    const cutoff = t - 600;
+    while (HISTORY[ip].time.length > 0 && HISTORY[ip].time[0] < cutoff) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
+    if (currentDetailIP === ip) updateDetailValues(ip);
+  }, 2000);
+  mockTimers.push(timer);
+}
+
+// ============= Scan =============
+async function scanNetwork() {
+  const btn = document.getElementById('scanBtn');
+  btn.disabled = true; btn.textContent = '⏳ 扫描中...';
+  document.getElementById('scanStatus').textContent = '扫描中...';
+  const myIP = location.hostname;
+  const parts = myIP.split('.');
+  if (parts.length !== 4) { notify('无法确定网段', true); btn.disabled = false; btn.textContent = '🔍 扫描设备'; return; }
+  const prefix = parts[0]+'.'+parts[1]+'.'+parts[2]+'.';
+  let found = 0;
+  const promises = [];
+  for (let i = 1; i <= 254; i++) {
+    const ip = prefix + i;
+    if (ip === myIP || DEVICES[ip]) continue; // 跳过已缓存设备
+    promises.push(
+      fetch('http://'+ip+'/api/status', { signal: AbortSignal.timeout(300) })
+        .then(r => r.json()).then(d => {
+          if (d && d.device_addr !== undefined) {
+            const name = '振动传感器-'+String(d.device_addr).padStart(2,'0');
+            addDeviceCard(ip, name, d.device_addr);
+            DEVICES[ip] = { name, addr: d.device_addr, ip };
+            startLiveWS(ip, name);
+            found++;
+          }
+        }).catch(()=>{})
+    );
+  }
+  await Promise.all(promises);
+  // 添加本机
+  if (!DEVICES[myIP]) {
+    addDeviceCard(myIP, '振动传感器-00 (本机)', 0);
+    DEVICES[myIP] = { name: '振动传感器-00 (本机)', addr: 0, ip: myIP, self: true };
+    found++;
+  }
+  const total = Object.keys(DEVICES).length;
+  btn.disabled = false; btn.textContent = '🔍 重新扫描';
+  document.getElementById('scanStatus').textContent = '扫描完成';
+  document.getElementById('foundCount').textContent = total;
+  document.getElementById('devCount').textContent = '发现 '+total+' 个传感器';
+  const e = document.getElementById('emptyState'); if (e) e.remove();
+  saveDevicesToCache();
+  notify('扫描完成，发现 '+found+' 个新设备', false);
+}
+
+function addDeviceCard(ip, name, addr, offline) {
+  if (document.querySelector('.device-card[data-ip="'+ip+'"]')) return; // 防重复
+  const grid = document.getElementById('deviceGrid');
+  const e = document.getElementById('emptyState'); if (e) e.remove();
+  const card = document.createElement('div');
+  card.className = 'device-card' + (offline ? ' offline' : '');
+  card.dataset.ip = ip;
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
+  card.setAttribute('aria-label', name + ' ' + ip);
+  const sid = ip.replace(/\./g,'-');
+  card.innerHTML = `
+    <div class="alarm-bar" id="abar-${sid}" role="progressbar" aria-label="报警状态"></div>
+    <div class="card-header">
+      <div><div class="dev-name">${name}</div><div class="dev-ip">${ip}</div></div>
+      <div class="dev-status${offline?' offline':''}">${offline?'● 离线':'● 在线'}</div>
+    </div>
+    <div class="metric-row">
+      <div class="metric-item"><div class="label">综合速度</div><div class="value" id="mvf-${sid}">--</div><div class="unit">mm/s</div></div>
+      <div class="metric-item"><div class="label">综合峭度</div><div class="value" id="mkf-${sid}">--</div><div class="unit">&nbsp;</div></div>
+    </div>`;
+  card.onclick = () => openDetail(ip, name);
+  card.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDetail(ip, name); } };
+  grid.appendChild(card);
+}
+
+// ============= WebSocket (Live) =============
+function startLiveWS(ip, name) {
+  const ws = new WebSocket('ws://'+ip+'/ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    // 移除离线状态
+    const card = document.querySelector('.device-card[data-ip="'+ip+'"]');
+    if (card) {
+      card.classList.remove('offline');
+      const st = card.querySelector('.dev-status');
+      if (st) { st.textContent = '● 在线'; st.classList.remove('offline'); }
+    }
+    // 时间注入：同步 ESP32 时钟
+    try { ws.send('TIME:' + Math.floor(Date.now()/1000)); } catch(e) {}
+  };
+  ws.onmessage = (e) => {
+    if (!(e.data instanceof ArrayBuffer) || e.data.byteLength < 29) return;
+    const dv = new DataView(e.data);
+    if (dv.getUint32(0,true) !== 0x5549A54D) return;
+    if (dv.getUint8(4) !== 0x10) return;
+    const alarm = dv.getUint8(6);
+    const v = [dv.getFloat32(8,true), dv.getFloat32(12,true), dv.getFloat32(16,true)];
+    const k = [dv.getFloat32(20,true), dv.getFloat32(24,true), dv.getFloat32(28,true)];
+    const vf = Math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+    const kf = Math.sqrt(k[0]*k[0] + k[1]*k[1] + k[2]*k[2]);
+    const s = ip.replace(/\./g,'-');
+    const elVf = document.getElementById('mvf-'+s); if(elVf) elVf.textContent = vf.toFixed(2);
+    const elKf = document.getElementById('mkf-'+s); if(elKf) elKf.textContent = kf.toFixed(1);
+    const bar = document.getElementById('abar-'+s);
+    if(bar){ bar.className='alarm-bar'; if(alarm===3)bar.classList.add('critical'); else if(alarm)bar.classList.add('warn'); }
+    if (!HISTORY[ip]) HISTORY[ip] = { time:[], v:[], k:[], d:[] };
+    const t = Date.now()/1000;
+    HISTORY[ip].time.push(t); HISTORY[ip].v.push(v); HISTORY[ip].k.push(k);
+    HISTORY[ip].d.push([v[0]*9, v[1]*9, v[2]*9]);
+    const cutoff = t - 600;
+    while (HISTORY[ip].time.length > 0 && HISTORY[ip].time[0] < cutoff) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
+    if (currentDetailIP === ip) updateDetailValues(ip);
+  };
+  ws.onclose = () => setTimeout(() => { if(DEVICES[ip]) startLiveWS(ip,name); }, 5000);
+  ws.onerror = () => {};
+}
+
+// ============= History API =============
+async function fetchHistory(ip) {
+  try {
+    const resp = await fetch('http://'+ip+'/api/history', { signal: AbortSignal.timeout(5000) });
+    const text = await resp.text();
+    const lines = text.split('\n').filter(l => l.trim());
+    const time=[], v=[], k=[], d=[];
+    for (const line of lines) {
+      const c = line.split(',');
+      if (c.length < 7) continue;
+      // 1970 断层清洗
+      if (c[0].startsWith('1970') || c[0].startsWith('1969')) continue;
+      const ts = new Date(c[0]).getTime() / 1000;
+      if (isNaN(ts)) continue;
+      const xv=parseFloat(c[1]), xk=parseFloat(c[2]), yv=parseFloat(c[3]), yk=parseFloat(c[4]), zv=parseFloat(c[5]), zk=parseFloat(c[6]);
+      time.push(ts); v.push([xv,yv,zv]); k.push([xk,yk,zk]); d.push([xv*9,yv*9,zv*9]);
+    }
+    return { time, v, k, d };
+  } catch(e) { return null; }
+}
+
+// ============= Detail Page =============
+function openDetail(ip, name) {
+  currentDetailIP = ip;
+  const page = document.getElementById('detailPage');
+  page.style.display = 'block';
+  requestAnimationFrame(() => page.classList.add('open'));
+  document.getElementById('detailName').textContent = name;
+  document.getElementById('detailIP').textContent = ip;
+  document.getElementById('detailConn').textContent = '● 实时';
+  document.getElementById('detailConn').className = 'conn-status online';
+
+  if (chartInst) chartInst.destroy();
+  chartInst = new SimpleChart(document.getElementById('chart'));
+  // 重置参数按钮报警状态
+  document.querySelectorAll('#paramTabs .tab').forEach(t => t.classList.remove('alarm-flash'));
+  updateDetailValues(ip);
+
+  // 非 DEV 模式：建立详情 WS + 拉取历史
+  if (!DEV) {
+    if (detailWS) detailWS.close();
+    detailWS = new WebSocket('ws://'+ip+'/ws');
+    detailWS.binaryType = 'arraybuffer';
+    detailWS.onopen = () => { try { detailWS.send('TIME:' + Math.floor(Date.now()/1000)); } catch(e) {} };
+    detailWS.onmessage = (e) => {
+      if (!(e.data instanceof ArrayBuffer) || e.data.byteLength < 29) return;
+      const dv = new DataView(e.data);
+      if (dv.getUint8(4) !== 0x10) return;
+      const v = [dv.getFloat32(8,true), dv.getFloat32(12,true), dv.getFloat32(16,true)];
+      const k = [dv.getFloat32(20,true), dv.getFloat32(24,true), dv.getFloat32(28,true)];
+      if (HISTORY[ip]) { const idx=HISTORY[ip].time.length-1; if(idx>=0){ HISTORY[ip].v[idx]=v; HISTORY[ip].k[idx]=k; HISTORY[ip].d[idx]=[v[0]*9,v[1]*9,v[2]*9]; } }
+      updateDetailValues(ip);
+    };
+    detailWS.onerror = () => {};
+    detailWS.onclose = () => {
+      document.getElementById('detailConn').textContent = '● 断开';
+      document.getElementById('detailConn').className = 'conn-status offline';
+    };
+    // 拉取历史数据
+    fetchHistory(ip).then(hist => {
+      if (hist && hist.time.length > 0) {
+        if (!HISTORY[ip]) HISTORY[ip] = { time:[], v:[], k:[], d:[] };
+        // 合并：历史在前，实时在后（去重）
+        const liveEnd = HISTORY[ip].time.length > 0 ? HISTORY[ip].time[0] : Infinity;
+        const histFiltered = { time:[], v:[], k:[], d:[] };
+        for (let i = 0; i < hist.time.length; i++) {
+          if (hist.time[i] < liveEnd) { histFiltered.time.push(hist.time[i]); histFiltered.v.push(hist.v[i]); histFiltered.k.push(hist.k[i]); histFiltered.d.push(hist.d[i]); }
+        }
+        HISTORY[ip] = {
+          time: [...histFiltered.time, ...HISTORY[ip].time],
+          v: [...histFiltered.v, ...HISTORY[ip].v],
+          k: [...histFiltered.k, ...HISTORY[ip].k],
+          d: [...histFiltered.d, ...HISTORY[ip].d]
+        };
+        const cutoff = Date.now()/1000 - 600;
+        while (HISTORY[ip].time.length > 0 && HISTORY[ip].time[0] < cutoff) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
+        renderChart();
+      }
+    });
+  }
+
+  if (detailUpdateTimer) clearInterval(detailUpdateTimer);
+  detailUpdateTimer = setInterval(() => updateDetailValues(ip), 2000);
+  renderChart();
+}
+
+function updateDetailValues(ip) {
+  if (!HISTORY[ip] || HISTORY[ip].time.length < 1) return;
+  const last = HISTORY[ip].time.length - 1;
+  const v = HISTORY[ip].v[last], k = HISTORY[ip].k[last];
+  if (!v || !k) return;
+  // 速度有效值 (mm/s) — 直接来自协议
+  ['dvx','dvy','dvz'].forEach((id,i)=>{ document.getElementById(id).textContent = v[i].toFixed(2); });
+  // 峭度 — 直接来自协议
+  ['dkx','dky','dkz'].forEach((id,i)=>{ document.getElementById(id).textContent = k[i].toFixed(1); });
+  // 位移峰峰值 (μm) — 从速度推算：D_pp ≈ V_rms × √2 × 1000 / (2π×f)，取 f=25Hz
+  ['ddx','ddy','ddz'].forEach((id,i)=>{ document.getElementById(id).textContent = (v[i] * 9.0).toFixed(1); });
+  // 加速度峰值 (g) — 从速度推算：a_peak ≈ V_rms × √2 × 2π×f / 9810，取 f=25Hz
+  ['dax','day','daz'].forEach((id,i)=>{ document.getElementById(id).textContent = (v[i] * 0.0226).toFixed(3); });
+  // 波峰系数 — 从峭度估算：CF ≈ 1.5 + (K-3)×0.15，下限 1.4（正弦波）
+  ['dcx','dcy','dcz'].forEach((id,i)=>{
+    const cf = Math.max(1.414, 1.5 + (k[i] - 3) * 0.15);
+    document.getElementById(id).textContent = cf.toFixed(2);
+  });
+  checkThresholdAlarm(ip);
+  renderChart();
+}
+
+// ============= Waveform =============
+async function collectWaveform() {
+  const ip = currentDetailIP;
+  if (!ip) return;
+  const btn = document.getElementById('wfBtn');
+  const canvas = document.getElementById('wfCanvas');
+  const status = document.getElementById('wfStatus');
+  const axisSel = document.getElementById('wfAxis');
+  const durSel = document.getElementById('wfDuration');
+  btn.disabled = true; btn.textContent = '⏳ 采集中...';
+  const axis = parseInt(axisSel.value);
+  const ms = parseInt(durSel.value);
+  const axisName = ['X','Y','Z'][axis];
+  try {
+    let samples, sampleRate;
+    if (DEV) {
+      await new Promise(r => setTimeout(r, 600));
+      sampleRate = 4000;
+      const n = Math.floor(sampleRate * ms / 1000);
+      samples = new Float32Array(n);
+      const f1 = 25 + Math.random() * 75;
+      const a1 = 0.2 + Math.random() * 0.6;
+      for (let i = 0; i < n; i++) {
+        const t = i / sampleRate;
+        samples[i] = a1 * Math.sin(2 * Math.PI * f1 * t)
+          + a1 * 0.3 * Math.sin(2 * Math.PI * f1 * 2 * t)
+          + a1 * 0.1 * Math.sin(2 * Math.PI * f1 * 3 * t)
+          + 0.03 * (Math.random() - 0.5);
+      }
+    } else {
+      const resp = await fetch('http://'+ip+'/api/waveform?axis='+axis+'&ms='+ms, { signal: AbortSignal.timeout(10000) });
+      const buf = await resp.arrayBuffer();
+      const dv = new DataView(buf);
+      const n = dv.getUint32(0, true);
+      sampleRate = dv.getUint32(4, true);
+      samples = new Float32Array(n);
+      for (let i = 0; i < n; i++) samples[i] = dv.getFloat32(8 + i * 4, true);
+    }
+    // 绘制
+    status.style.display = 'none';
+    canvas.style.display = 'block';
+    drawWaveform(canvas, samples, sampleRate, axisName, ms);
+  } catch(e) {
+    notify('波形采集失败: ' + e.message, true);
+  }
+  btn.disabled = false; btn.textContent = '采集波形';
+}
+
+function drawWaveform(canvas, samples, sampleRate, axisName, ms) {
+  const container = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = container.clientWidth - 32;
+  const h = 240;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pad = { top: 16, right: 16, bottom: 28, left: 48 };
+  const cw = w - pad.left - pad.right, ch = h - pad.top - pad.bottom;
+  ctx.clearRect(0, 0, w, h);
+  let minV = Infinity, maxV = -Infinity;
+  for (const v of samples) { if (v < minV) minV = v; if (v > maxV) maxV = v; }
+  if (minV === maxV) { minV -= 1; maxV += 1; }
+  const range = maxV - minV; minV -= range * 0.1; maxV += range * 0.1;
+  const n = samples.length, tMax = n / sampleRate;
+  // Grid
+  ctx.strokeStyle = '#f0f0f0'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.top + ch * i / 4;
+    ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke();
+    ctx.fillStyle = '#aaa'; ctx.font = '10px sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText((maxV - (maxV - minV) * i / 4).toFixed(2), pad.left - 6, y + 3);
+  }
+  ctx.textAlign = 'center';
+  for (let i = 0; i <= 5; i++) {
+    const t = tMax * i / 5, x = pad.left + (t / tMax) * cw;
+    ctx.fillText((t * 1000).toFixed(0) + 'ms', x, h - 6);
+  }
+  // Zero line
+  const zeroY = pad.top + ch * (maxV / (maxV - minV));
+  ctx.strokeStyle = '#ddd'; ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.moveTo(pad.left, zeroY); ctx.lineTo(w - pad.right, zeroY); ctx.stroke();
+  ctx.setLineDash([]);
+  // Waveform
+  ctx.beginPath(); ctx.strokeStyle = '#0066cc'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round';
+  for (let i = 0; i < n; i++) {
+    const x = pad.left + (i / (n - 1)) * cw;
+    const y = pad.top + ch - ((samples[i] - minV) / (maxV - minV)) * ch;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  // Label
+  ctx.fillStyle = '#999'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(axisName+' 轴加速度 — '+n+'点 / '+sampleRate+'Hz / '+(ms/1000)+'s', pad.left, pad.top - 4);
+}
+
+function closeDetail() {
+  const page = document.getElementById('detailPage');
+  page.classList.remove('open');
+  setTimeout(() => { page.style.display = 'none'; }, 300);
+  if (detailWS) { detailWS.close(); detailWS = null; }
+  if (detailUpdateTimer) { clearInterval(detailUpdateTimer); detailUpdateTimer = null; }
+  if (chartInst) { chartInst.destroy(); chartInst = null; }
+  currentDetailIP = null;
+  // 清除参数按钮报警
+  document.querySelectorAll('#paramTabs .tab').forEach(t => t.classList.remove('alarm-flash'));
+}
+
+function setAxis(idx, el) {
+  selectedAxis = idx;
+  document.querySelectorAll('#axisTabs .tab').forEach(t=>{t.classList.remove('active'); t.setAttribute('aria-selected','false'); t.tabIndex=-1;});
+  el.classList.add('active'); el.setAttribute('aria-selected','true'); el.tabIndex=0;
+  renderChart();
+}
+
+function setParam(p, el) {
+  selectedParam = p;
+  document.querySelectorAll('#paramTabs .tab').forEach(t=>{t.classList.remove('active'); t.setAttribute('aria-selected','false'); t.tabIndex=-1;});
+  el.classList.add('active'); el.setAttribute('aria-selected','true'); el.tabIndex=0;
+  renderChart();
+}
+
+function renderChart() {
+  const ip = currentDetailIP;
+  const chartEl = document.getElementById('chart');
+  if (!ip || !HISTORY[ip] || HISTORY[ip].time.length < 2) {
+    if (chartInst) chartInst.destroy();
+    chartInst = null;
+    chartEl.innerHTML = '<div class="chart-empty"><div class="icon">📈</div><div>等待数据积累...</div></div>';
+    return;
+  }
+  const data = HISTORY[ip];
+  const axisLabels = ['X 轴','Y 轴','Z 轴'];
+  const paramMap = { velocity:'速度有效值 (mm/s)', kurtosis:'峭度', displacement:'位移峰峰值 (μm)', accel:'加速度峰值 (g)', crest:'波峰系数' };
+  const paramLabel = paramMap[selectedParam] || paramMap.velocity;
+  document.getElementById('chartLabel').textContent = axisLabels[selectedAxis]+' — '+paramLabel;
+  // 根据参数类型计算序列
+  let series;
+  if (selectedParam === 'velocity') {
+    series = data.v.map(p => p[selectedAxis]);
+  } else if (selectedParam === 'kurtosis') {
+    series = data.k.map(p => p[selectedAxis]);
+  } else if (selectedParam === 'displacement') {
+    series = data.v.map(p => p[selectedAxis] * 9.0);
+  } else if (selectedParam === 'accel') {
+    series = data.v.map(p => p[selectedAxis] * 0.0226);
+  } else if (selectedParam === 'crest') {
+    series = data.k.map(p => Math.max(1.414, 1.5 + (p[selectedAxis] - 3) * 0.15));
+  } else {
+    series = data.v.map(p => p[selectedAxis]);
+  }
+  if (!series || !series.length) { chartEl.innerHTML = '<div class="chart-empty"><div class="icon">📈</div><div>暂无数据</div></div>'; return; }
+  const colors = ['#e74c3c', '#f39c12', '#3498db'];
+  if (!chartInst) chartInst = new SimpleChart(chartEl);
+  chartInst.setData(data.time, series, paramLabel, colors[selectedAxis]);
+}
+
+// ============= Threshold Alarm =============
+function checkThresholdAlarm(ip) {
+  if (!HISTORY[ip] || HISTORY[ip].time.length < 1) return;
+  const last = HISTORY[ip].time.length - 1;
+  const v = HISTORY[ip].v[last], k = HISTORY[ip].k[last];
+  if (!v || !k) return;
+  const maxV = Math.max(v[0], v[1], v[2]);
+  const maxK = Math.max(k[0], k[1], k[2]);
+  const tabs = document.querySelectorAll('#paramTabs .tab');
+  const velTab = tabs[0], kurtTab = tabs[1];
+  if (velTab) { if (maxV > velThreshold) velTab.classList.add('alarm-flash'); else velTab.classList.remove('alarm-flash'); }
+  if (kurtTab) { if (maxK > kurtThreshold) kurtTab.classList.add('alarm-flash'); else kurtTab.classList.remove('alarm-flash'); }
+  // 位移永远不报警
+  if (tabs[2]) tabs[2].classList.remove('alarm-flash');
+}
+
+// ============= Control Panel =============
+function toggleControlPanel() {
+  const panel = document.getElementById('ctrlPanel');
+  if (panel.classList.contains('open')) closeControlPanel();
+  else { document.getElementById('ctrlOverlay').classList.add('show'); panel.classList.add('open'); }
+}
+function closeControlPanel() {
+  document.getElementById('ctrlPanel').classList.remove('open');
+  document.getElementById('ctrlOverlay').classList.remove('show');
+}
+function sendThresholds() {
+  const vel = parseFloat(document.getElementById('cfgVelThr').value);
+  const kurt = parseFloat(document.getElementById('cfgKurtThr').value);
+  const pwd = document.getElementById('cfgPwd').value;
+  if (isNaN(vel) || isNaN(kurt)) { notify('请输入有效数值', true); return; }
+  if (!/^\d{4}$/.test(pwd)) { notify('密码必须为4位数字', true); return; }
+  if (DEV) { velThreshold = vel; kurtThreshold = kurt; notify('开发模式：阈值已本地更新 (速度>'+vel+' 峭度>'+kurt+')', false); closeControlPanel(); return; }
+  if (!detailWS || detailWS.readyState !== WebSocket.OPEN) { notify('请先打开设备详情页', true); return; }
+  // 构建 17 字节控制包：magic(4) + cmd(1) + velThr(4) + kurtThr(4) + pwd(4)
+  const buf = new ArrayBuffer(17);
+  const dv = new DataView(buf);
+  dv.setUint32(0, 0x4DA54955, true);
+  dv.setUint8(4, 0x02);
+  dv.setFloat32(5, vel, true);
+  dv.setFloat32(9, kurt, true);
+  for (let i = 0; i < 4; i++) dv.setUint8(13 + i, pwd.charCodeAt(i));
+  detailWS.send(buf);
+  velThreshold = vel; kurtThreshold = kurt;
+  notify('配置已下发 (速度阈值>'+vel+' 峭度阈值>'+kurt+')', false);
+  closeControlPanel();
+}
+
+// ============= Utils =============
+function notify(msg, isError) {
+  let el = document.getElementById('notif');
+  if (!el) { el = document.createElement('div'); el.id='notif'; el.className='notification'; el.setAttribute('role','alert'); el.setAttribute('aria-live','assertive'); document.body.appendChild(el); }
+  el.textContent = msg;
+  el.className = 'notification '+(isError?'error':'success')+' show';
+  clearTimeout(el._t); el._t = setTimeout(()=>el.classList.remove('show'),3000);
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (document.getElementById('ctrlPanel').classList.contains('open')) closeControlPanel();
+    else if (currentDetailIP) closeDetail();
+  }
+});
+
+// ============= Init =============
+document.addEventListener('DOMContentLoaded', () => {
+  if (DEV) return;
+  // 从 localStorage 恢复设备
+  const saved = loadDevicesFromCache();
+  if (saved.length > 0) {
+    saved.forEach(d => {
+      addDeviceCard(d.ip, d.name, d.addr, true);
+      DEVICES[d.ip] = { name: d.name, addr: d.addr, ip: d.ip };
+      startLiveWS(d.ip, d.name);
+    });
+    document.getElementById('foundCount').textContent = saved.length;
+    document.getElementById('devCount').textContent = '已缓存 '+saved.length+' 个设备，正在重连...';
+    const e = document.getElementById('emptyState'); if (e) e.remove();
+  }
+  setTimeout(scanNetwork, 500);
+});
+</script>
+</body>
+</html>

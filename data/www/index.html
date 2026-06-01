@@ -3,18 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>振动监测系统 - 舰队看板</title>
+<title>振动监测系统 - 边缘计算节点</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#e2e8f0;min-height:100vh}
 .header{background:linear-gradient(135deg,#1e293b,#334155);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #3b82f6;position:sticky;top:0;z-index:100}
 .header h1{font-size:20px;color:#60a5fa;display:flex;align-items:center;gap:8px}
-.header .status{font-size:13px;color:#94a3b8;display:flex;align-items:center;gap:8px}
-.status-dot{width:8px;height:8px;border-radius:50%;background:#22c55e;animation:pulse 2s infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.5}}
 .container{padding:20px;max-width:1400px;margin:0 auto}
-.section-title{font-size:16px;color:#94a3b8;margin:20px 0 12px;display:flex;align-items:center;gap:8px}
-.section-title::before{content:'';width:3px;height:16px;background:#3b82f6;border-radius:2px}
 .toolbar{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap}
 .btn{padding:10px 20px;border:none;border-radius:8px;font-size:14px;font-weight:500;cursor:pointer;transition:all .2s;display:inline-flex;align-items:center;gap:6px}
 .btn-primary{background:#3b82f6;color:#fff}
@@ -22,14 +17,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .btn-secondary{background:#334155;color:#e2e8f0}
 .btn-secondary:hover{background:#475569}
 .btn-danger{background:#ef4444;color:#fff}
-.btn-danger:hover{background:#dc2626}
 .device-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
 .device-card{background:#1e293b;border-radius:12px;padding:20px;border:2px solid #334155;cursor:pointer;transition:all .2s;position:relative}
 .device-card:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,.4)}
 .device-card.normal{border-color:#22c55e}
 .device-card.warning{border-color:#f59e0b;animation:pulse-warn 1.5s infinite}
 .device-card.critical{border-color:#ef4444;animation:pulse-crit .8s infinite}
-.device-card.offline{border-color:#475569;opacity:0.6}
 @keyframes pulse-warn{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,.4)}50%{box-shadow:0 0 20px 4px rgba(245,158,11,.2)}}
 @keyframes pulse-crit{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.5)}50%{box-shadow:0 0 24px 6px rgba(239,68,68,.3)}}
 .card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
@@ -40,539 +33,408 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .badge-critical{background:#991b1b;color:#fca5a5}
 .badge-offline{background:#475569;color:#94a3b8}
 .metric-row{display:flex;justify-content:space-between;padding:6px 0;font-size:14px;border-bottom:1px solid #334155}
-.metric-row:last-child{border-bottom:none}
-.metric-label{color:#94a3b8}
 .metric-value{font-weight:600;font-variant-numeric:tabular-nums;color:#f1f5f9}
-.metric-value.warn{color:#f59e0b}
-.metric-value.crit{color:#ef4444}
 .modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:200;justify-content:center;align-items:center;padding:20px}
 .modal-overlay.active{display:flex}
 .modal{background:#1e293b;border-radius:16px;padding:24px;max-width:1200px;width:100%;max-height:90vh;overflow-y:auto;border:2px solid #3b82f6}
 .modal-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
-.modal-header h2{color:#60a5fa;font-size:20px}
-.modal-close{background:#334155;border:none;color:#e2e8f0;width:32px;height:32px;border-radius:8px;cursor:pointer;font-size:18px}
-.modal-close:hover{background:#475569}
-.chart-container{background:#0f172a;border-radius:8px;padding:16px;margin:16px 0}
-.chart-title{color:#94a3b8;font-size:14px;margin-bottom:12px}
+.chart-container{background:#0f172a;border-radius:8px;padding:16px;margin:16px 0;height: 400px;}
 .config-panel{background:#0f172a;border-radius:8px;padding:16px;margin:16px 0}
-.config-panel h3{color:#60a5fa;margin-bottom:12px;font-size:16px}
-.config-row{display:flex;gap:12px;margin:12px 0;flex-wrap:wrap;align-items:center}
-.config-row label{color:#94a3b8;font-size:13px;min-width:100px}
-.config-row input,.config-row select{background:#1e293b;border:1px solid #334155;color:#e2e8f0;padding:8px 12px;border-radius:6px;min-width:150px}
-.config-row input:focus,.config-row select:focus{outline:none;border-color:#3b82f6}
 .tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
 .tab{padding:8px 16px;background:#334155;border:none;border-radius:6px;color:#94a3b8;cursor:pointer;font-size:13px;transition:all .2s}
-.tab:hover{background:#475569}
 .tab.active{background:#3b82f6;color:#fff}
 .tab.warn{background:#854d0e;color:#fde68a;animation:blink 1s infinite}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:0.6}}
-.scan-progress{display:none;align-items:center;gap:12px;padding:12px;background:#1e293b;border-radius:8px;margin-bottom:16px}
-.scan-progress.active{display:flex}
-.spinner{width:20px;height:20px;border:2px solid #334155;border-top-color:#3b82f6;border-radius:50%;animation:spin 1s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-.empty-state{text-align:center;padding:60px 20px;color:#64748b}
-.empty-state h3{font-size:18px;margin-bottom:8px;color:#94a3b8}
+.form-group{margin-bottom:12px}
+.form-group label{display:block;color:#94a3b8;font-size:13px;margin-bottom:4px}
+.form-control{width:100%;padding:8px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;border-radius:6px}
 </style>
 </head>
 <body>
-<div class="header">
-  <h1>🏭 振动监测系统</h1>
-  <div class="status">
-    <span class="status-dot" id="statusDot"></span>
-    <span id="statusText">正在连接...</span>
-  </div>
-</div>
 
-<div class="container">
+<header class="header">
+  <h1>⚡ 振动监测系统</h1>
   <div class="toolbar">
-    <button class="btn btn-primary" onclick="scanDevices()">📡 扫描新设备</button>
-    <button class="btn btn-secondary" onclick="refreshAll()">🔄 刷新全部</button>
-    <button class="btn btn-secondary" onclick="showConfig()">⚙️ 系统设置</button>
+    <button class="btn btn-secondary" onclick="showAddDevice()">添加设备</button>
+    <button class="btn btn-secondary" onclick="refreshAll()">刷新</button>
   </div>
+</header>
 
-  <div class="scan-progress" id="scanProgress">
-    <div class="spinner"></div>
-    <span>正在扫描局域网设备...</span>
-  </div>
+<main class="container">
+  <div id="deviceGrid" class="device-grid"></div>
+</main>
 
-  <div class="section-title">📡 在线设备</div>
-  <div class="device-grid" id="deviceGrid">
-    <div class="empty-state">
-      <h3>暂无设备</h3>
-      <p>点击"扫描新设备"发现局域网内的传感器</p>
+<!-- 添加设备弹窗 -->
+<div id="addModal" class="modal-overlay">
+  <div class="modal" style="max-width:400px">
+    <h2 style="margin-bottom:16px">添加设备</h2>
+    <div class="form-group">
+      <label>设备 IP 地址</label>
+      <input type="text" id="deviceIp" class="form-control" placeholder="192.168.1.100">
+    </div>
+    <div style="text-align:right">
+      <button class="btn btn-secondary" onclick="closeAddDevice()">取消</button>
+      <button class="btn btn-primary" onclick="addDevice()">连接</button>
     </div>
   </div>
 </div>
 
 <!-- 详情弹窗 -->
-<div class="modal-overlay" id="detailModal">
+<div id="detailModal" class="modal-overlay">
   <div class="modal">
     <div class="modal-header">
       <h2 id="modalTitle">设备详情</h2>
-      <button class="modal-close" onclick="closeModal()">✕</button>
+      <button class="btn btn-secondary" onclick="closeModal()">关闭</button>
     </div>
     <div id="modalBody"></div>
   </div>
 </div>
 
-<!-- uPlot 库（内联精简版） -->
 <script>
-// uPlot 精简版 - 仅包含核心绘图功能
-class uPlot{constructor(t,e,i){this.opts=t,this.data=e,this.ctx=i.getContext("2d"),this.width=i.width,this.height=i.height,this.draw()}draw(){const t=this.opts,e=this.data,i=this.ctx,s=t.series||[{}],n=t.axes||[],o=t.padding||[10,10,10,10];i.clearRect(0,0,this.width,this.height);const a=this.width-o[3]-o[1],h=this.height-o[0]-o[2],r=e[0]||[],l=r.length;if(0===l)return;let d=1/0,c=-1/0;for(let t=0;t<l;t++)d=Math.min(d,r[t]),c=Math.max(c,r[t]);const p=c-d||1;let u=1/0,g=-1/0;for(let t=1;t<e.length;t++){const i=e[t]||[];for(let t=0;t<i.length;t++)u=Math.min(u,i[t]),g=Math.max(g,i[t])}const f=g-u||1;i.save(),i.translate(o[3],o[0]);for(let s=1;s<e.length;s++){const n=e[s]||[],o=(t.series||[])[s-1]||{},l=o.stroke||"#3b82f6",d=o.width||1;i.beginPath(),i.strokeStyle=l,i.lineWidth=d;for(let t=0;t<n.length;t++){const e=(r[t]-d)/p*a,c=(n[t]-u)/f*h;0===t?i.moveTo(e,h-c):i.lineTo(e,h-c)}i.stroke()}i.restore();for(const t of n){const e=t.stroke||"#334155",s=t.grid?.stroke||"#1e293b";if(i.save(),i.translate(o[3],o[0]),"x"===t.side){const n=5,o=h/n;for(let n=0;n<=5;n++){const a=n*o;i.strokeStyle=s,i.beginPath(),i.moveTo(0,a),i.lineTo(a,a),i.stroke()}i.strokeStyle=e,i.beginPath(),i.moveTo(0,h),i.lineTo(a,h),i.stroke()}else{const n=5,o=a/n;for(let n=0;n<=5;n++){const a=n*o;i.strokeStyle=s,i.beginPath(),i.moveTo(a,0),i.lineTo(a,h),i.stroke()}i.strokeStyle=e,i.beginPath(),i.moveTo(0,0),i.lineTo(0,h),i.stroke()}i.restore()}}}
-</script>
+// 协议定义
+const MAGIC_UPLINK = 0x5549A54D;
+const MAGIC_DOWNLINK = 0x4DA54955;
 
-<script>
-// 设备管理
+// 设备列表
 let devices = [];
 let wsConnections = {};
 let currentDevice = null;
 
-// 魔数定义
-const MAGIC_UPLINK = 0x5549A54D;
-const MAGIC_DOWNLINK = 0x4DA54955;
-
-// 报警状态文本
-function alarmText(s) {
-  return {0:'正常',1:'速度超标',2:'峭度超标',3:'紧急报警'}[s]||'未知';
+// 显示添加设备
+function showAddDevice() {
+  document.getElementById('addModal').classList.add('active');
 }
 
-function alarmLevel(s) {
-  if (s == 3) return 'critical';
-  if (s == 1 || s == 2) return 'warning';
-  return 'normal';
+function closeAddDevice() {
+  document.getElementById('addModal').classList.remove('active');
 }
 
-// 扫描设备
-async function scanDevices() {
-  const progress = document.getElementById('scanProgress');
-  progress.classList.add('active');
+// 添加设备
+function addDevice() {
+  const ip = document.getElementById('deviceIp').value.trim();
+  if (!ip) return;
 
-  // 获取当前网段
-  const ip = await getLocalIP();
-  if (!ip) {
-    alert('无法获取本机 IP 地址');
-    progress.classList.remove('active');
+  if (devices.find(d => d.ip === ip)) {
+    alert('设备已存在');
     return;
   }
 
-  const subnet = ip.substring(0, ip.lastIndexOf('.'));
-  const foundDevices = [];
+  devices.push({
+    ip: ip,
+    status: 'offline',
+    data: {}
+  });
 
-  // 并发扫描
-  const promises = [];
-  for (let i = 1; i < 255; i++) {
-    const deviceIP = `${subnet}.${i}`;
-    promises.push(checkDevice(deviceIP, foundDevices));
-  }
-
-  await Promise.all(promises);
-  progress.classList.remove('active');
-
-  // 更新设备列表
-  devices = foundDevices;
+  connectWebSocket(ip);
+  saveDevices();
   renderDevices();
+  closeAddDevice();
+}
 
-  // 保存到 localStorage
+// 保存设备列表
+function saveDevices() {
   localStorage.setItem('vibe_devices', JSON.stringify(devices.map(d => d.ip)));
-}
-
-// 检查设备
-async function checkDevice(ip, foundDevices) {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2000);
-
-    const response = await fetch(`http://${ip}/api/status`, {
-      signal: controller.signal,
-      mode: 'cors'
-    });
-
-    clearTimeout(timeout);
-
-    if (response.ok) {
-      const data = await response.json();
-      // 验证魔数
-      foundDevices.push({
-        ip: ip,
-        addr: data.device_addr || 0,
-        status: 'online',
-        lastUpdate: Date.now()
-      });
-      connectWebSocket(ip);
-    }
-  } catch (e) {
-    // 忽略错误
-  }
-}
-
-// 获取本机 IP
-async function getLocalIP() {
-  try {
-    const pc = new RTCPeerConnection({iceServers: []});
-    pc.createDataChannel('');
-    pc.createOffer().then(offer => pc.setLocalDescription(offer));
-    return new Promise(resolve => {
-      pc.onicecandidate = (ice) => {
-        if (ice && ice.candidate && ice.candidate.candidate) {
-          const match = ice.candidate.candidate.match(/(\d+\.\d+\.\d+\.\d+)/);
-          if (match) resolve(match[1]);
-        }
-      };
-      setTimeout(() => resolve(null), 1000);
-    });
-  } catch (e) {
-    return null;
-  }
 }
 
 // 连接 WebSocket
 function connectWebSocket(ip) {
-  if (wsConnections[ip]) return;
-
-  try {
-    const ws = new WebSocket(`ws://${ip}/ws`);
-    ws.binaryType = 'arraybuffer';
-
-    ws.onopen = () => {
-      console.log(`WebSocket 连接成功: ${ip}`);
-      // 发送时间同步
-      ws.send(JSON.stringify({epoch_time: Math.floor(Date.now() / 1000)}));
-    };
-
-    ws.onmessage = (event) => {
-      if (event.data instanceof ArrayBuffer) {
-        parseBinaryData(ip, event.data);
-      }
-    };
-
-    ws.onerror = (error) => {
-      console.error(`WebSocket 错误: ${ip}`, error);
-    };
-
-    ws.onclose = () => {
-      console.log(`WebSocket 关闭: ${ip}`);
-      delete wsConnections[ip];
-      // 标记设备离线
-      const device = devices.find(d => d.ip === ip);
-      if (device) {
-        device.status = 'offline';
-        renderDevices();
-      }
-    };
-
-    wsConnections[ip] = ws;
-  } catch (e) {
-    console.error(`WebSocket 连接失败: ${ip}`, e);
+  if (wsConnections[ip]) {
+    wsConnections[ip].close();
   }
+
+  const ws = new WebSocket(`ws://${ip}/ws`);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    const dev = devices.find(d => d.ip === ip);
+    if (dev) {
+      dev.status = 'online';
+      renderDevices();
+    }
+  };
+
+  ws.onmessage = (evt) => {
+    if (evt.data instanceof ArrayBuffer) {
+      handleBinaryMessage(ip, evt.data);
+    }
+  };
+
+  ws.onclose = () => {
+    const dev = devices.find(d => d.ip === ip);
+    if (dev) {
+      dev.status = 'offline';
+      renderDevices();
+    }
+    setTimeout(() => connectWebSocket(ip), 3000);
+  };
+
+  ws.onerror = () => ws.close();
+
+  wsConnections[ip] = ws;
 }
 
-// 解析二进制数据
-function parseBinaryData(ip, buffer) {
+// 处理二进制消息 (32 字节)
+function handleBinaryMessage(ip, buffer) {
+  if (buffer.byteLength < 32) return;
   const view = new DataView(buffer);
-  const header = view.getUint32(0, true);
 
+  const header = view.getUint32(0, true);
   if (header !== MAGIC_UPLINK) return;
 
   const cmd = view.getUint8(4);
-  if (cmd === 0x10) {
-    // 特征值上报包
-    const device = devices.find(d => d.ip === ip);
-    if (device) {
-      device.addr = view.getUint8(5);
-      device.alarm_status = view.getUint8(6);
-      device.battery = view.getUint8(7);
-      device.x_velocity = view.getFloat32(8, true);
-      device.y_velocity = view.getFloat32(12, true);
-      device.z_velocity = view.getFloat32(16, true);
-      device.x_kurtosis = view.getFloat32(20, true);
-      device.y_kurtosis = view.getFloat32(24, true);
-      device.z_kurtosis = view.getFloat32(28, true);
-      device.lastUpdate = Date.now();
-      device.status = 'online';
+  if (cmd === 0x10) { // 特征数据
+    const dev = devices.find(d => d.ip === ip);
+    if (!dev) return;
 
-      renderDevices();
-    }
-  } else if (cmd === 0x11) {
-    // 应答包
-    const status = view.getUint8(5);
-    console.log(`设备 ${ip} 应答: ${status === 0 ? '成功' : '失败'}`);
+    // 解析 32 字节结构体
+    dev.data = {
+      addr: view.getUint8(5),
+      alarm: view.getUint8(6),
+      battery: view.getUint8(7),
+      vx: view.getFloat32(8, true),
+      vy: view.getFloat32(12, true),
+      vz: view.getFloat32(16, true),
+      kx: view.getFloat32(20, true),
+      ky: view.getFloat32(24, true),
+      kz: view.getFloat32(28, true)
+    };
+
+    renderDevices();
   }
 }
 
 // 渲染设备列表
 function renderDevices() {
   const grid = document.getElementById('deviceGrid');
+  grid.innerHTML = '';
 
-  if (devices.length === 0) {
-    grid.innerHTML = `
-      <div class="empty-state">
-        <h3>暂无设备</h3>
-        <p>点击"扫描新设备"发现局域网内的传感器</p>
+  devices.forEach(dev => {
+    const card = document.createElement('div');
+    const statusClass = dev.status === 'online' ? 
+      (dev.data.alarm === 0 ? 'normal' : (dev.data.alarm < 3 ? 'warning' : 'critical')) : 'offline';
+    
+    card.className = `device-card ${statusClass}`;
+    card.onclick = () => openDetail(dev);
+
+    const data = dev.data || {};
+    const v_max = Math.max(Math.abs(data.vx||0), Math.abs(data.vy||0), Math.abs(data.vz||0));
+    const k_max = Math.max(Math.abs(data.kx||0), Math.abs(data.ky||0), Math.abs(data.kz||0));
+
+    card.innerHTML = `
+      <div class="card-header">
+        <span class="addr">设备 ${data.addr || '?'}</span>
+        <span class="badge badge-${statusClass}">${statusClass === 'offline' ? '离线' : (statusClass === 'normal' ? '正常' : '报警')}</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">IP</span>
+        <span class="metric-value">${dev.ip}</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">综合速度</span>
+        <span class="metric-value">${v_max.toFixed(2)} mm/s</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">综合峭度</span>
+        <span class="metric-value">${k_max.toFixed(2)}</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">电量</span>
+        <span class="metric-value">${data.battery || 100}%</span>
       </div>
     `;
-    return;
-  }
-
-  // 按报警状态排序
-  devices.sort((a, b) => (b.alarm_status || 0) - (a.alarm_status || 0));
-
-  grid.innerHTML = devices.map(d => {
-    const level = d.status === 'offline' ? 'offline' : alarmLevel(d.alarm_status || 0);
-    const timeSinceUpdate = d.lastUpdate ? Math.floor((Date.now() - d.lastUpdate) / 1000) : '?';
-
-    return `
-      <div class="device-card ${level}" onclick="openDetail('${d.ip}')">
-        <div class="card-header">
-          <span class="addr">节点 #${d.addr || '?'}</span>
-          <span class="badge badge-${level}">${d.status === 'offline' ? '离线' : alarmText(d.alarm_status || 0)}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">X轴速度</span>
-          <span class="metric-value">${d.x_velocity ? d.x_velocity.toFixed(2) : '--'} mm/s</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Y轴速度</span>
-          <span class="metric-value">${d.y_velocity ? d.y_velocity.toFixed(2) : '--'} mm/s</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Z轴速度</span>
-          <span class="metric-value">${d.z_velocity ? d.z_velocity.toFixed(2) : '--'} mm/s</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">X轴峭度</span>
-          <span class="metric-value">${d.x_kurtosis ? d.x_kurtosis.toFixed(2) : '--'}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Y轴峭度</span>
-          <span class="metric-value">${d.y_kurtosis ? d.y_kurtosis.toFixed(2) : '--'}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Z轴峭度</span>
-          <span class="metric-value">${d.z_kurtosis ? d.z_kurtosis.toFixed(2) : '--'}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">电量</span>
-          <span class="metric-value">${d.battery || '--'}%</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">IP</span>
-          <span class="metric-value">${d.ip}</span>
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  // 更新状态栏
-  const onlineCount = devices.filter(d => d.status === 'online').length;
-  document.getElementById('statusText').textContent = `${onlineCount} 台设备在线`;
+    grid.appendChild(card);
+  });
 }
 
-// 打开详情弹窗
-async function openDetail(ip) {
-  currentDevice = devices.find(d => d.ip === ip);
-  if (!currentDevice) return;
-
-  document.getElementById('detailModal').classList.add('active');
-  document.getElementById('modalTitle').textContent = `节点 #${currentDevice.addr} 详情`;
-
-  // 获取历史数据
-  try {
-    const response = await fetch(`http://${ip}/api/history`);
-    const csvText = await response.text();
-    const history = parseCSV(csvText);
-
-    renderDetailModal(history);
-  } catch (e) {
-    document.getElementById('modalBody').innerHTML = '<p style="color:#ef4444">加载历史数据失败</p>';
-  }
-}
-
-// 解析 CSV
-function parseCSV(text) {
-  const lines = text.trim().split('\n');
-  if (lines.length < 2) return [];
-
-  const headers = lines[0].split(',');
-  const data = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = lines[i].split(',');
-    if (values.length >= 8) {
-      // 跳过 1970 年的数据
-      if (values[0].startsWith('1970') || values[0].startsWith('1969')) continue;
-
-      data.push({
-        timestamp: values[0],
-        x_velocity: parseFloat(values[1]) || 0,
-        x_kurtosis: parseFloat(values[2]) || 0,
-        y_velocity: parseFloat(values[3]) || 0,
-        y_kurtosis: parseFloat(values[4]) || 0,
-        z_velocity: parseFloat(values[5]) || 0,
-        z_kurtosis: parseFloat(values[6]) || 0,
-        alarm_status: parseInt(values[7]) || 0
-      });
-    }
-  }
-
-  return data;
-}
-
-// 渲染详情弹窗
-function renderDetailModal(history) {
+// 打开详情
+async function openDetail(dev) {
+  currentDevice = dev;
+  const modal = document.getElementById('detailModal');
   const body = document.getElementById('modalBody');
+  document.getElementById('modalTitle').textContent = `设备详情 - ${dev.ip}`;
 
   body.innerHTML = `
     <div class="tabs">
-      <button class="tab active" onclick="showChart('velocity')">速度有效值</button>
-      <button class="tab" onclick="showChart('kurtosis')">峭度</button>
+      <button class="tab active" onclick="loadHistory('velocity')">速度有效值</button>
+      <button class="tab" onclick="loadHistory('kurtosis')">峭度</button>
     </div>
-
-    <div class="chart-container">
-      <div class="chart-title" id="chartTitle">速度有效值趋势 (mm/s)</div>
-      <canvas id="trendChart" width="800" height="300"></canvas>
+    <div id="chartContainer" class="chart-container">
+      <canvas id="trendChart" width="1100" height="350"></canvas>
     </div>
-
     <div class="config-panel">
       <h3>参数配置</h3>
-      <div class="config-row">
-        <label>速度阈值 (mm/s):</label>
-        <input type="number" id="velocityThreshold" step="0.1" value="${currentDevice.velocity_threshold || 5.0}">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="form-group">
+          <label>速度阈值 (mm/s)</label>
+          <input type="number" id="velThreshold" class="form-control" value="5.0" step="0.1">
+        </div>
+        <div class="form-group">
+          <label>峭度阈值</label>
+          <input type="number" id="kurtThreshold" class="form-control" value="6.0" step="0.1">
+        </div>
       </div>
-      <div class="config-row">
-        <label>峭度阈值:</label>
-        <input type="number" id="kurtosisThreshold" step="0.1" value="${currentDevice.kurtosis_threshold || 6.0}">
+      <div class="form-group">
+        <label>管理员密码</label>
+        <input type="password" id="adminPwd" class="form-control" value="123456">
       </div>
-      <div class="config-row">
-        <label>管理员密码:</label>
-        <input type="password" id="adminPassword" value="123456">
-      </div>
-      <div class="config-row">
+      <div style="text-align:right">
         <button class="btn btn-primary" onclick="sendConfig()">下发配置</button>
       </div>
     </div>
   `;
 
-  // 绘制图表
-  window.historyData = history;
-  showChart('velocity');
+  modal.classList.add('active');
+  loadHistory('velocity');
 }
 
-// 显示图表
-function showChart(type) {
-  // 更新标签状态
-  document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
-  event.target.classList.add('active');
-
-  const history = window.historyData || [];
-  if (history.length === 0) return;
-
-  const canvas = document.getElementById('trendChart');
-  const ctx = canvas.getContext('2d');
-
-  // 准备数据
-  const labels = history.map(h => h.timestamp);
-  let data1, data2, data3, title;
-
-  if (type === 'velocity') {
-    data1 = history.map(h => h.x_velocity);
-    data2 = history.map(h => h.y_velocity);
-    data3 = history.map(h => h.z_velocity);
-    title = '速度有效值趋势 (mm/s)';
-  } else {
-    data1 = history.map(h => h.x_kurtosis);
-    data2 = history.map(h => h.y_kurtosis);
-    data3 = history.map(h => h.z_kurtosis);
-    title = '峭度趋势';
-  }
-
-  document.getElementById('chartTitle').textContent = title;
-
-  // 使用 uPlot 绘制
-  new uPlot({
-    series: [
-      {stroke: '#3b82f6', width: 1.5},
-      {stroke: '#22c55e', width: 1.5},
-      {stroke: '#f59e0b', width: 1.5}
-    ],
-    axes: [{}, {}],
-    padding: [30, 20, 40, 60]
-  }, [labels, data1, data2, data3], canvas);
-}
-
-// 发送配置
-async function sendConfig() {
-  if (!currentDevice) return;
-
-  const velocityThreshold = parseFloat(document.getElementById('velocityThreshold').value);
-  const kurtosisThreshold = parseFloat(document.getElementById('kurtosisThreshold').value);
-  const adminPassword = parseInt(document.getElementById('adminPassword').value) || 123456;
-
-  // 构建二进制控制包
-  const buffer = new ArrayBuffer(17);
-  const view = new DataView(buffer);
-  view.setUint32(0, MAGIC_DOWNLINK, true);
-  view.setFloat32(4, velocityThreshold, true);
-  view.setFloat32(8, kurtosisThreshold, true);
-  view.setUint32(12, adminPassword, true);
-
-  // 通过 WebSocket 发送
-  const ws = wsConnections[currentDevice.ip];
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(buffer);
-    alert('配置已下发');
-  } else {
-    alert('设备未连接');
-  }
-}
-
-// 关闭弹窗
 function closeModal() {
   document.getElementById('detailModal').classList.remove('active');
-  currentDevice = null;
 }
 
-// 刷新全部
-function refreshAll() {
-  devices.forEach(d => {
-    if (d.status === 'online') {
-      fetch(`http://${d.ip}/api/status`)
-        .then(r => r.json())
-        .then(data => {
-          d.addr = data.device_addr;
-          d.velocity_threshold = data.velocity_threshold;
-          d.kurtosis_threshold = data.kurtosis_threshold;
-          renderDevices();
-        })
-        .catch(() => {
-          d.status = 'offline';
-          renderDevices();
-        });
+async function loadHistory(type) {
+  if (!currentDevice) return;
+  
+  try {
+    const res = await fetch(`http://${currentDevice.ip}/api/history`);
+    const text = await res.text();
+    const lines = text.split('\n');
+    
+    const timestamps = [];
+    const data1 = [];
+    const data2 = [];
+    const data3 = [];
+
+    // 跳过表头
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(',');
+      if (cols.length < 8) continue;
+      
+      const ts = new Date(cols[0]).getTime() / 1000;
+      if (isNaN(ts)) continue;
+
+      timestamps.push(cols[0].substring(11, 16)); // HH:MM
+      if (type === 'velocity') {
+        data1.push(parseFloat(cols[1]));
+        data2.push(parseFloat(cols[3]));
+        data3.push(parseFloat(cols[5]));
+      } else {
+        data1.push(parseFloat(cols[2]));
+        data2.push(parseFloat(cols[4]));
+        data3.push(parseFloat(cols[6]));
+      }
     }
+
+    renderChart(timestamps, [data1, data2, data3], type);
+  } catch (e) {
+    console.error('加载历史数据失败', e);
+  }
+}
+
+// 原生 Canvas 图表渲染
+function renderChart(labels, seriesData, type) {
+  const canvas = document.getElementById('trendChart');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  const padding = { top: 20, right: 20, bottom: 40, left: 60 };
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, w, h);
+
+  if (labels.length === 0) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('暂无历史数据', w/2 - 40, h/2);
+    return;
+  }
+
+  const colors = ['#3b82f6', '#22c55e', '#f59e0b'];
+  const names = ['X轴', 'Y轴', 'Z轴'];
+  
+  // 计算数据范围
+  let maxVal = 0;
+  seriesData.forEach(s => s.forEach(v => { if(v > maxVal) maxVal = v; }));
+  maxVal = maxVal * 1.2 || 1;
+
+  const chartW = w - padding.left - padding.right;
+  const chartH = h - padding.top - padding.bottom;
+
+  // 绘制网格
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1;
+  for(let i=0; i<=4; i++) {
+    const y = padding.top + (chartH / 4) * i;
+    ctx.beginPath();
+    ctx.moveTo(padding.left, y);
+    ctx.lineTo(w - padding.right, y);
+    ctx.stroke();
+    
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '10px sans-serif';
+    const val = (maxVal - (maxVal/4)*i).toFixed(1);
+    ctx.fillText(val, padding.left - 40, y + 4);
+  }
+
+  // 绘制数据线
+  seriesData.forEach((data, idx) => {
+    ctx.beginPath();
+    ctx.strokeStyle = colors[idx];
+    ctx.lineWidth = 2;
+    
+    data.forEach((val, i) => {
+      const x = padding.left + (chartW / (data.length - 1 || 1)) * i;
+      const y = padding.top + chartH - (val / maxVal * chartH);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+
+  // 绘制图例
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '12px sans-serif';
+  names.forEach((name, i) => {
+    ctx.fillStyle = colors[i];
+    ctx.fillRect(w - 150, padding.top + i * 20, 10, 10);
+    ctx.fillText(name, w - 135, padding.top + i * 20 + 10);
   });
 }
 
-// 显示配置
-function showConfig() {
-  alert('系统设置功能开发中...');
+function sendConfig() {
+  if (!currentDevice) return;
+  const ws = wsConnections[currentDevice.ip];
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    alert('设备未连接');
+    return;
+  }
+
+  const vel = parseFloat(document.getElementById('velThreshold').value);
+  const kurt = parseFloat(document.getElementById('kurtThreshold').value);
+  const pwd = parseInt(document.getElementById('adminPwd').value);
+
+  // 构建 17 字节二进制包
+  const buffer = new ArrayBuffer(17);
+  const view = new DataView(buffer);
+  view.setUint32(0, MAGIC_DOWNLINK, true);
+  view.setFloat32(4, vel, true);
+  view.setFloat32(8, kurt, true);
+  view.setUint32(12, pwd, true);
+
+  ws.send(buffer);
+  alert('配置已下发');
 }
 
-// 从 localStorage 恢复设备
-function restoreDevices() {
-  const saved = localStorage.getItem('vibe_devices');
-  if (saved) {
-    const ips = JSON.parse(saved);
-    ips.forEach(ip => {
-      devices.push({ip: ip, status: 'offline'});
-      connectWebSocket(ip);
-    });
-    renderDevices();
-  }
+function refreshAll() {
+  devices.forEach(d => connectWebSocket(d.ip));
 }
 
 // 初始化
 document.addEventListener('DOMContentLoaded', () => {
-  restoreDevices();
-  setInterval(refreshAll, 30000);  // 30秒刷新一次
+  const saved = localStorage.getItem('vibe_devices');
+  if (saved) {
+    devices = JSON.parse(saved).map(ip => ({ip, status: 'offline', data: {}}));
+    renderDevices();
+    devices.forEach(d => connectWebSocket(d.ip));
+  }
 });
 </script>
 </body>
