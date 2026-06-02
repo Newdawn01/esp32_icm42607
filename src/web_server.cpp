@@ -124,13 +124,36 @@ static void handle_get_history(AsyncWebServerRequest *request) {
     request->send(response);
 }
 
-static void handle_post_config(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-    // 解析 JSON 配置
+// /api/config POST — 两阶段处理：onBody 缓存数据，onRequest 解析并响应
+static uint8_t *config_body_buf = NULL;
+static size_t config_body_len = 0;
+
+static void handle_config_body(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+    if (index == 0) {
+        if (config_body_buf) { free(config_body_buf); config_body_buf = NULL; }
+        config_body_len = 0;
+        if (total > 0 && total < 4096) {
+            config_body_buf = (uint8_t *)malloc(total);
+        }
+    }
+    if (config_body_buf && (index + len <= 4096)) {
+        memcpy(config_body_buf + index, data, len);
+        config_body_len = index + len;
+    }
+}
+
+static void handle_post_config(AsyncWebServerRequest *request) {
+    if (!config_body_buf || config_body_len == 0) {
+        request->send(400, "application/json", "{\"error\":\"empty body\"}");
+        return;
+    }
+
     JsonDocument doc;
-    DeserializationError error = deserializeJson(doc, data, len);
+    DeserializationError error = deserializeJson(doc, config_body_buf, config_body_len);
+    free(config_body_buf); config_body_buf = NULL; config_body_len = 0;
 
     if (error) {
-        request->send(400, "text/plain", "JSON 解析错误");
+        request->send(400, "application/json", "{\"error\":\"JSON parse error\"}");
         return;
     }
 
@@ -291,7 +314,7 @@ static void handle_get_ota(AsyncWebServerRequest *request) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OTA 固件升级</title>
+    <title>OTA 升级</title>
     <style>
         body { font-family: Arial, sans-serif; max-width: 500px; margin: 40px auto; padding: 20px; background: #f5f7fa; }
         h1 { color: #1a1a2e; font-size: 20px; }
@@ -308,39 +331,49 @@ static void handle_get_ota(AsyncWebServerRequest *request) {
         .progress-bar { height: 100%; background: #0066cc; width: 0%; transition: width 0.3s; text-align: center; color: #fff; font-size: 11px; line-height: 20px; }
         .back { display: inline-block; margin-bottom: 16px; color: #0066cc; text-decoration: none; font-size: 14px; }
         .back:hover { text-decoration: underline; }
+        h2 { font-size: 16px; color: #1a1a2e; margin-bottom: 12px; }
     </style>
 </head>
 <body>
     <a class="back" href="/">← 返回主页</a>
-    <h1> OTA 固件升级</h1>
+    <h1> OTA 升级</h1>
     <div class="card">
-        <div class="warn"><b>注意：</b>升级过程中请勿断电或关闭页面，否则可能导致设备变砖。</div>
-        <div class="info">当前固件版本可通过串口日志查看。上传 .bin 固件文件后点击「开始升级」。</div>
+        <h2>📦 固件升级</h2>
+        <div class="warn"><b>注意：</b>升级过程中请勿断电或关闭页面。</div>
         <form id="otaForm">
             <input type="file" id="firmware" accept=".bin" required>
-            <div class="progress" id="progress">
-                <div class="progress-bar" id="bar">0%</div>
-            </div>
-            <button type="submit" id="btn">开始升级</button>
+            <div class="progress" id="progress"><div class="progress-bar" id="bar">0%</div></div>
+            <button type="submit" id="btn">上传固件</button>
         </form>
         <div class="ok" id="ok">✅ 固件升级成功！设备正在重启...</div>
         <div class="err" id="err">❌ 升级失败</div>
     </div>
+    <div class="card">
+        <h2>🌐 网页升级</h2>
+        <div class="info">上传 index.html 文件，更新网页界面。上传后设备自动重启。</div>
+        <form id="fsForm">
+            <input type="file" id="webfile" accept=".html" required>
+            <div class="progress" id="fsProgress"><div class="progress-bar" id="fsBar">0%</div></div>
+            <button type="submit" id="fsBtn">上传网页</button>
+        </form>
+        <div class="ok" id="fsOk">✅ 网页上传成功！设备正在重启...</div>
+        <div class="err" id="fsErr">❌ 上传失败</div>
+    </div>
     <script>
-        document.getElementById('otaForm').onsubmit = async (e) => {
-            e.preventDefault();
-            const file = document.getElementById('firmware').files[0];
-            if (!file) return;
-            const btn = document.getElementById('btn');
-            const progress = document.getElementById('progress');
-            const bar = document.getElementById('bar');
-            const okDiv = document.getElementById('ok');
-            const errDiv = document.getElementById('err');
-            btn.disabled = true; btn.textContent = '上传中...';
-            progress.style.display = 'block'; okDiv.style.display = 'none'; errDiv.style.display = 'none';
-            try {
+        function setupUpload(formId, fileId, api, btnId, progressId, barId, okId, errId) {
+            document.getElementById(formId).onsubmit = async (e) => {
+                e.preventDefault();
+                const file = document.getElementById(fileId).files[0];
+                if (!file) return;
+                const btn = document.getElementById(btnId);
+                const progress = document.getElementById(progressId);
+                const bar = document.getElementById(barId);
+                const okDiv = document.getElementById(okId);
+                const errDiv = document.getElementById(errId);
+                btn.disabled = true; btn.textContent = '上传中...';
+                progress.style.display = 'block'; okDiv.style.display = 'none'; errDiv.style.display = 'none';
                 const xhr = new XMLHttpRequest();
-                xhr.open('POST', '/api/ota', true);
+                xhr.open('POST', api, true);
                 xhr.upload.onprogress = (ev) => {
                     if (ev.lengthComputable) {
                         const pct = Math.round(ev.loaded / ev.total * 100);
@@ -348,17 +381,17 @@ static void handle_get_ota(AsyncWebServerRequest *request) {
                     }
                 };
                 xhr.onload = () => {
-                    if (xhr.status === 200) {
-                        okDiv.style.display = 'block'; btn.textContent = '升级完成';
-                    } else {
-                        errDiv.style.display = 'block'; errDiv.textContent = '❌ ' + xhr.responseText;
-                        btn.disabled = false; btn.textContent = '重试';
-                    }
+                    if (xhr.status === 200) { okDiv.style.display = 'block'; btn.textContent = '完成'; }
+                    else { errDiv.style.display = 'block'; errDiv.textContent = '❌ ' + xhr.responseText; btn.disabled = false; btn.textContent = '重试'; }
                 };
                 xhr.onerror = () => { errDiv.style.display = 'block'; btn.disabled = false; btn.textContent = '重试'; };
-                xhr.send(file);
-            } catch(e) { errDiv.style.display = 'block'; btn.disabled = false; btn.textContent = '重试'; }
-        };
+                const formData = new FormData();
+                formData.append('file', file);
+                xhr.send(formData);
+            };
+        }
+        setupUpload('otaForm', 'firmware', '/api/ota', 'btn', 'progress', 'bar', 'ok', 'err');
+        setupUpload('fsForm', 'webfile', '/api/fs-upload', 'fsBtn', 'fsProgress', 'fsBar', 'fsOk', 'fsErr');
     </script>
 </body>
 </html>
@@ -368,6 +401,9 @@ static void handle_get_ota(AsyncWebServerRequest *request) {
 
 static esp_ota_handle_t ota_handle = 0;
 static const esp_partition_t *ota_partition = NULL;
+static uint8_t *ota_buf = NULL;
+static size_t ota_buf_len = 0;
+static size_t ota_buf_cap = 0;
 
 static void handle_ota_upload(AsyncWebServerRequest *request, String filename, size_t index,
                                uint8_t *data, size_t len, bool final) {
@@ -387,23 +423,95 @@ static void handle_ota_upload(AsyncWebServerRequest *request, String filename, s
             request->send(500, "text/plain", "OTA 初始化失败");
             return;
         }
+        // 分配内存缓冲区（最大 1.5MB，固件约 900KB）
+        if (ota_buf) free(ota_buf);
+        ota_buf_cap = 1536 * 1024;
+        ota_buf = (uint8_t *)malloc(ota_buf_cap);
+        if (!ota_buf) {
+            Serial.printf("[OTA] 内存分配失败\n");
+            request->send(500, "text/plain", "内存不足");
+            return;
+        }
+        ota_buf_len = 0;
         Serial.printf("[OTA] 开始接收固件: %s\n", filename.c_str());
     }
-    if (esp_ota_write(ota_handle, data, len) != ESP_OK) {
-        Serial.printf("[OTA] esp_ota_write 失败\n");
-    } else {
-        ota_written += len;
-        Serial.printf("[OTA] 已接收: %u bytes\n", ota_written);
+
+    // 追加到内存缓冲区
+    if (ota_buf && (ota_buf_len + len <= ota_buf_cap)) {
+        memcpy(ota_buf + ota_buf_len, data, len);
+        ota_buf_len += len;
     }
+
     if (final) {
-        if (esp_ota_end(ota_handle) == ESP_OK &&
+        // 一次性写入 OTA 分区
+        Serial.printf("[OTA] 接收完成: %u bytes，写入分区...\n", ota_buf_len);
+        esp_err_t err = esp_ota_write(ota_handle, ota_buf, ota_buf_len);
+        free(ota_buf); ota_buf = NULL;
+
+        if (err == ESP_OK &&
+            esp_ota_end(ota_handle) == ESP_OK &&
             esp_ota_set_boot_partition(ota_partition) == ESP_OK) {
-            Serial.printf("[OTA] 固件写入成功: %u bytes, 分区: %s\n", ota_written, ota_partition->label);
+            Serial.printf("[OTA] 固件写入成功: %u bytes, 分区: %s\n", ota_buf_len, ota_partition->label);
             request->send(200, "text/plain", "OK");
             delay(1000);
             ESP.restart();
         } else {
-            Serial.printf("[OTA] OTA 完成失败\n");
+            Serial.printf("[OTA] OTA 完成失败 (err=%d)\n", err);
+            request->send(500, "text/plain", "写入失败");
+        }
+    }
+}
+
+// =====================================================
+// LittleFS 文件上传（网页 OTA）— 内存缓冲模式
+// =====================================================
+static uint8_t *fs_upload_buf = NULL;
+static size_t fs_upload_len = 0;
+static size_t fs_upload_cap = 0;
+static String fs_upload_name;
+
+static void handle_fs_upload(AsyncWebServerRequest *request, String filename, size_t index,
+                              uint8_t *data, size_t len, bool final) {
+    if (!index) {
+        // 新上传开始 — 提取纯文件名
+        int lastSlash = max((int)filename.lastIndexOf('/'), (int)filename.lastIndexOf('\\'));
+        fs_upload_name = (lastSlash >= 0) ? filename.substring(lastSlash + 1) : filename;
+        fs_upload_len = 0;
+        // 分配缓冲区（最大 64KB，index.html 约 30-40KB）
+        if (fs_upload_buf) free(fs_upload_buf);
+        fs_upload_cap = 65536;
+        fs_upload_buf = (uint8_t *)malloc(fs_upload_cap);
+        if (!fs_upload_buf) {
+            Serial.printf("[FS-OTA] 内存分配失败\n");
+            request->send(500, "text/plain", "内存不足");
+            return;
+        }
+        Serial.printf("[FS-OTA] 开始接收: %s\n", fs_upload_name.c_str());
+    }
+
+    // 追加到内存缓冲区
+    if (fs_upload_buf && (fs_upload_len + len <= fs_upload_cap)) {
+        memcpy(fs_upload_buf + fs_upload_len, data, len);
+        fs_upload_len += len;
+    }
+
+    if (final) {
+        // 一次性写入 LittleFS
+        String path = "/" + fs_upload_name;
+        Serial.printf("[FS-OTA] 接收完成: %u bytes，写入 LittleFS...\n", fs_upload_len);
+        if (LittleFS.exists(path)) LittleFS.remove(path);
+        File file = LittleFS.open(path, "w");
+        if (file) {
+            file.write(fs_upload_buf, fs_upload_len);
+            file.close();
+            Serial.printf("[FS-OTA] 写入成功: %s (%u bytes)\n", path.c_str(), fs_upload_len);
+            free(fs_upload_buf); fs_upload_buf = NULL;
+            request->send(200, "text/plain", "OK");
+            delay(500);
+            ESP.restart();
+        } else {
+            Serial.printf("[FS-OTA] 打开文件失败: %s\n", path.c_str());
+            free(fs_upload_buf); fs_upload_buf = NULL;
             request->send(500, "text/plain", "写入失败");
         }
     }
@@ -541,12 +649,15 @@ void web_server_start(void) {
     // API 路由
     server->on("/api/realtime", HTTP_GET, handle_get_realtime);
     server->on("/api/history", HTTP_GET, handle_get_history);
-    server->on("/api/config", HTTP_POST, NULL, NULL, handle_post_config);
+    server->on("/api/config", HTTP_POST, handle_post_config, NULL, handle_config_body);
     server->on("/api/status", HTTP_GET, handle_get_status);
     server->on("/ota", HTTP_GET, handle_get_ota);
     server->on("/api/ota", HTTP_POST,
         [](AsyncWebServerRequest *request) {},
         handle_ota_upload);
+    server->on("/api/fs-upload", HTTP_POST,
+        [](AsyncWebServerRequest *request) {},
+        handle_fs_upload);
     server->on("/api/scan", HTTP_GET, handle_get_scan);
     server->on("/api/waveform", HTTP_GET, handle_get_waveform);
     server->on("/api/wifi", HTTP_GET, [](AsyncWebServerRequest *request) {

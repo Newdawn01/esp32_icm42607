@@ -194,40 +194,43 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
       <div class="dn" id="detailName">--</div>
       <div class="di" id="detailIP">--</div>
     </div>
-    <div style="margin-left:auto"><span class="conn-status online" id="detailConn">● 实时</span></div>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:8px">
+      <span class="conn-status online" id="detailConn">● 实时</span>
+      <button class="btn" onclick="toggleControlPanel()" style="padding:6px 12px;font-size:12px" aria-label="参数设置">⚙️ 设置</button>
+    </div>
   </div>
   <div class="detail-content">
     <!-- 参数表格：3行(轴) × 5列(参数) -->
     <div class="param-table" role="table" aria-label="三轴五参数实时数据">
       <div class="param-header" role="row">
         <div class="param-axis" role="columnheader"></div>
-        <div class="param-col" role="columnheader">位移峰峰值<br><span class="u">μm</span></div>
-        <div class="param-col" role="columnheader">速度有效值<br><span class="u">mm/s</span></div>
         <div class="param-col" role="columnheader">加速度峰值<br><span class="u">g</span></div>
+        <div class="param-col" role="columnheader">速度有效值<br><span class="u">mm/s</span></div>
+        <div class="param-col" role="columnheader">位移峰峰值<br><span class="u">μm</span></div>
         <div class="param-col" role="columnheader">峭度</div>
         <div class="param-col" role="columnheader">波峰系数</div>
       </div>
       <div class="param-row x" role="row">
         <div class="param-axis" role="rowheader">X</div>
-        <div class="param-cell" role="cell" id="ddx">--</div>
-        <div class="param-cell" role="cell" id="dvx">--</div>
         <div class="param-cell" role="cell" id="dax">--</div>
+        <div class="param-cell" role="cell" id="dvx">--</div>
+        <div class="param-cell" role="cell" id="ddx">--</div>
         <div class="param-cell" role="cell" id="dkx">--</div>
         <div class="param-cell" role="cell" id="dcx">--</div>
       </div>
       <div class="param-row y" role="row">
         <div class="param-axis" role="rowheader">Y</div>
-        <div class="param-cell" role="cell" id="ddy">--</div>
-        <div class="param-cell" role="cell" id="dvy">--</div>
         <div class="param-cell" role="cell" id="day">--</div>
+        <div class="param-cell" role="cell" id="dvy">--</div>
+        <div class="param-cell" role="cell" id="ddy">--</div>
         <div class="param-cell" role="cell" id="dky">--</div>
         <div class="param-cell" role="cell" id="dcy">--</div>
       </div>
       <div class="param-row z" role="row">
         <div class="param-axis" role="rowheader">Z</div>
-        <div class="param-cell" role="cell" id="ddz">--</div>
-        <div class="param-cell" role="cell" id="dvz">--</div>
         <div class="param-cell" role="cell" id="daz">--</div>
+        <div class="param-cell" role="cell" id="dvz">--</div>
+        <div class="param-cell" role="cell" id="ddz">--</div>
         <div class="param-cell" role="cell" id="dkz">--</div>
         <div class="param-cell" role="cell" id="dcz">--</div>
       </div>
@@ -239,10 +242,10 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
       <span class="tab" onclick="setAxis(2,this)" role="tab" aria-selected="false" tabindex="-1">Z 轴</span>
     </div>
     <div class="tabs" id="paramTabs" role="tablist" aria-label="选择参数">
-      <span class="tab active" onclick="setParam('velocity',this)" role="tab" aria-selected="true" tabindex="0">速度有效值</span>
-      <span class="tab" onclick="setParam('kurtosis',this)" role="tab" aria-selected="false" tabindex="-1">峭度</span>
-      <span class="tab" onclick="setParam('displacement',this)" role="tab" aria-selected="false" tabindex="-1">位移峰峰值</span>
       <span class="tab" onclick="setParam('accel',this)" role="tab" aria-selected="false" tabindex="-1">加速度峰值</span>
+      <span class="tab active" onclick="setParam('velocity',this)" role="tab" aria-selected="true" tabindex="0">速度有效值</span>
+      <span class="tab" onclick="setParam('displacement',this)" role="tab" aria-selected="false" tabindex="-1">位移峰峰值</span>
+      <span class="tab" onclick="setParam('kurtosis',this)" role="tab" aria-selected="false" tabindex="-1">峭度</span>
       <span class="tab" onclick="setParam('crest',this)" role="tab" aria-selected="false" tabindex="-1">波峰系数</span>
     </div>
     <div class="chart-area" aria-label="趋势图表">
@@ -1150,8 +1153,8 @@ function sendThresholds() {
   if (isNaN(vel) || isNaN(kurt)) { notify('请输入有效数值', true); return; }
   if (!/^\d{6}$/.test(pwd)) { notify('密码必须为6位数字', true); return; }
   if (DEV) { velThreshold = vel; kurtThreshold = kurt; notify('开发模式：阈值已本地更新', false); closeControlPanel(); return; }
-  const ip = currentDetailIP;
-  if (!ip) { notify('请先打开设备详情页', true); return; }
+  const ip = currentDetailIP || location.hostname;
+  if (!ip) { notify('无法确定设备地址', true); return; }
   // 通过 HTTP POST /api/config 下发所有配置
   const cfg = {
     velocity_threshold: vel,
