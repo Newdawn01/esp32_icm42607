@@ -346,13 +346,29 @@ void web_task(void *pvParameters) {
             while (xQueueReceive(xDataQueue, &leftover, 0) == pdTRUE) {}
         }
 
-        // WiFi 重连
+        // WiFi 重连（每 10 秒重试，6 次失败后切 AP 模式）
         if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) {
             static unsigned long last_reconnect = 0;
-            if (millis() - last_reconnect > 30000) {
+            static uint8_t reconnect_fail_count = 0;
+            if (millis() - last_reconnect > 10000) {
                 WiFi.reconnect();
                 last_reconnect = millis();
+                reconnect_fail_count++;
+                Serial.printf("[WEB] WiFi 重连尝试 %d/6\n", reconnect_fail_count);
+                if (reconnect_fail_count >= 6) {
+                    Serial.println("[WEB] WiFi 重连失败 6 次，切换 AP 模式");
+                    reconnect_fail_count = 0;
+                    WiFi.disconnect();
+                    enter_ap_mode();
+                }
             }
+        } else if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED) {
+            // 重连成功，重置计数器
+            static bool was_connected = true;
+            if (!was_connected) {
+                Serial.printf("[WEB] WiFi 重连成功: %s\n", WiFi.localIP().toString().c_str());
+            }
+            was_connected = true;
         }
 
         // 定期心跳

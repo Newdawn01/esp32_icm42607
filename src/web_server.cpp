@@ -899,19 +899,27 @@ void handle_control_command(const ControlCommandPacket *cmd) {
     // 验证密码
     if (cmd->admin_password != g_config.admin_password) {
         Serial.printf("[%s] 控制指令密码错误\n", TAG);
-        send_ack_response(1);  // 失败
+        send_ack_response(1);
+        return;
+    }
+
+    // 参数范围校验
+    float v = cmd->velocity_threshold;
+    float k = cmd->kurtosis_threshold;
+    if (isnan(v) || isnan(k) || isinf(v) || isinf(k) ||
+        v < 0.01f || v > 100.0f || k < 1.0f || k > 50.0f) {
+        Serial.printf("[%s] 控制指令参数越界: V=%.2f K=%.2f\n", TAG, v, k);
+        send_ack_response(1);
         return;
     }
 
     // 更新阈值
-    g_config.velocity_threshold = cmd->velocity_threshold;
-    g_config.kurtosis_threshold = cmd->kurtosis_threshold;
+    g_config.velocity_threshold = v;
+    g_config.kurtosis_threshold = k;
     config_save();
 
-    Serial.printf("[%s] 控制指令执行成功: 速度阈值=%.2f, 峭度阈值=%.2f\n",
-                  TAG, cmd->velocity_threshold, cmd->kurtosis_threshold);
-
-    send_ack_response(0);  // 成功
+    Serial.printf("[%s] 控制指令执行成功: 速度阈值=%.2f, 峭度阈值=%.2f\n", TAG, v, k);
+    send_ack_response(0);
 }
 
 void get_network_status(char *buffer, size_t len) {
