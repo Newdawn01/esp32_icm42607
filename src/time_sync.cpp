@@ -49,6 +49,7 @@ bool time_sync_ntp(void) {
         if (getLocalTime(&timeinfo)) {
             s_time_valid = true;
             g_config.time_valid = true;
+            config_save();  // 持久化 time_valid 标志
 
             char time_str[32];
             strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", &timeinfo);
@@ -65,7 +66,12 @@ bool time_sync_ntp(void) {
 }
 
 void time_inject_from_websocket(uint32_t epoch_time) {
-    // 设置系统时间
+    // 合理性验证：2024-01-01 ~ 2035-12-31
+    if (epoch_time < 1704067200UL || epoch_time > 2051222400UL) {
+        Serial.printf("[%s] WebSocket 时间注入被拒绝: %lu (超出合理范围)\n", TAG, epoch_time);
+        return;
+    }
+
     struct timeval tv;
     tv.tv_sec = epoch_time;
     tv.tv_usec = 0;
@@ -73,6 +79,7 @@ void time_inject_from_websocket(uint32_t epoch_time) {
 
     s_time_valid = true;
     g_config.time_valid = true;
+    config_save();  // 持久化
 
     struct tm timeinfo;
     if (getLocalTime(&timeinfo)) {

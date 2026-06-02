@@ -207,12 +207,25 @@ void web_task(void *pvParameters) {
             Serial.printf("[WEB] === 采样窗口开启 (间隔 %d min) ===\n", g_config.sample_interval_min);
             update_sample_params();
 
-            // 如果缓冲区大小变化，重新分配
+            // 如果缓冲区大小变化，重新分配（安全 realloc）
             if (g_sample_buffer_size != alloc_size) {
-                alloc_size = g_sample_buffer_size;
-                accel_x = (float *)realloc(accel_x, alloc_size * sizeof(float));
-                accel_y = (float *)realloc(accel_y, alloc_size * sizeof(float));
-                accel_z = (float *)realloc(accel_z, alloc_size * sizeof(float));
+                size_t new_size = g_sample_buffer_size;
+                float *tmp_x = (float *)realloc(accel_x, new_size * sizeof(float));
+                float *tmp_y = (float *)realloc(accel_y, new_size * sizeof(float));
+                float *tmp_z = (float *)realloc(accel_z, new_size * sizeof(float));
+                if (tmp_x && tmp_y && tmp_z) {
+                    accel_x = tmp_x;
+                    accel_y = tmp_y;
+                    accel_z = tmp_z;
+                    alloc_size = new_size;
+                } else {
+                    // realloc 失败，保留旧缓冲区，降级运行
+                    if (tmp_x && tmp_x != accel_x) free(tmp_x);
+                    if (tmp_y && tmp_y != accel_y) free(tmp_y);
+                    if (tmp_z && tmp_z != accel_z) free(tmp_z);
+                    Serial.printf("[WEB] WARNING: realloc 失败，使用旧缓冲区 (%lu)\n", alloc_size);
+                    g_sample_buffer_size = alloc_size;  // 回退到旧大小
+                }
             }
 
             sample_index = 0;

@@ -1,7 +1,7 @@
 /**
  * @file dsp_engine.cpp
  * @brief 数字信号处理引擎实现
- * @version 2.1 — 修复 Z 轴重力 DC 残余导致速度飙升
+ * @version 3.0 — P0 修复：二阶 Butterworth HPF + 速度后滤波 + 数值稳定性
  */
 
 #include "dsp_engine.h"
@@ -12,50 +12,84 @@
 static const char *TAG = "DSP";
 
 // =====================================================
+// 二阶 Butterworth 高通滤波器 (Biquad Direct Form I)
+// =====================================================
+
+typedef struct {
+    float b0, b1, b2, a1, a2;  // 归一化系数
+    float x1, x2, y1, y2;      // 状态变量
+} BiquadHPF;
+
+static void biquad_init(BiquadHPF *f, float fc, float fs) {
+    float w0 = 2.0f * (float)M_PI * fc / fs;
+    float sin_w0 = sinf(w0);
+    float cos_w0 = cosf(w0);
+    float alpha = sin_w0 / (2.0f * 0.7071f);  // Q = 0.707 (Butterworth)
+
+    float a0_inv = 1.0f / (1.0f + alpha);
+    f->b0 = (1.0f + cos_w0) * 0.5f * a0_inv;
+    f->b1 = -(1.0f + cos_w0) * a0_inv;
+    f->b2 = f->b0;
+    f->a1 = -2.0f * cos_w0 * a0_inv;
+    f->a2 = (1.0f - alpha) * a0_inv;
+
+    f->x1 = f->x2 = f->y1 = f->y2 = 0.0f;
+}
+
+static inline float biquad_process(BiquadHPF *f, float x) {
+    float y = f->b0 * x + f->b1 * f->x1 + f->b2 * f->x2
+            - f->a1 * f->y1 - f->a2 * f->y2;
+    f->x2 = f->x1;
+    f->x1 = x;
+    f->y2 = f->y1;
+    f->y1 = y;
+    return y;
+}
+
+// =====================================================
 // 基础统计函数
 // =====================================================
 
 float dsp_calc_rms(const float *data, size_t len) {
     if (len == 0) return 0.0f;
 
-    float sum_sq = 0.0f;
+    double sum_sq = 0.0;  // double 精度避免大数组累积误差
     for (size_t i = 0; i < len; i++) {
-        sum_sq += data[i] * data[i];
+        sum_sq += (double)data[i] * (double)data[i];
     }
-    return sqrtf(sum_sq / len);
+    return (float)sqrt(sum_sq / len);
 }
 
 float dsp_calc_kurtosis(const float *data, size_t len) {
-    if (len < 4) return 3.0f;  // 样本太少，返回正态分布的峭度
+    if (len < 4) return 3.0f;
 
-    // 计算均值
-    float mean = 0.0f;
+    // Welford 在线算法计算均值和方差（单遍遍历）
+    double mean = 0.0;
+    double m2 = 0.0;
     for (size_t i = 0; i < len; i++) {
-        mean += data[i];
+        double delta = (double)data[i] - mean;
+        mean += delta / (i + 1);
+        double delta2 = (double)data[i] - mean;
+        m2 += delta * delta2;
     }
-    mean /= len;
+    double var = m2 / len;
 
-    // 计算标准差
-    float var = 0.0f;
+    if (var < 1e-20) return 3.0f;  // var² 下溢保护
+
+    // 计算四阶中心矩（用 double 精度）
+    double m4 = 0.0;
     for (size_t i = 0; i < len; i++) {
-        float diff = data[i] - mean;
-        var += diff * diff;
-    }
-    var /= len;
-    float std_dev = sqrtf(var);
-
-    if (std_dev < 1e-10f) return 3.0f;  // 避免除零
-
-    // 计算四阶中心矩
-    float m4 = 0.0f;
-    for (size_t i = 0; i < len; i++) {
-        float diff = data[i] - mean;
-        m4 += diff * diff * diff * diff;
+        double diff = (double)data[i] - mean;
+        double d2 = diff * diff;
+        m4 += d2 * d2;
     }
     m4 /= len;
 
-    // 峭度 = m4 / σ^4
-    float kurtosis = m4 / (var * var);
+    float kurtosis = (float)(m4 / (var * var));
+
+    // 异常值保护：峭度理论最小值 ≈ 1（均匀分布），正态 = 3
+    if (kurtosis < 1.0f) kurtosis = 3.0f;
+    if (kurtosis > 100.0f) kurtosis = 100.0f;  // 防止极端异常值
 
     return kurtosis;
 }
@@ -88,29 +122,17 @@ float dsp_calc_peak_to_peak(const float *data, size_t len) {
 }
 
 // =====================================================
-// 滤波器
+// 二阶高通滤波器（替换原一阶实现）
 // =====================================================
 
 void dsp_highpass_filter(float *data, size_t len, float cutoff_hz, float sample_rate) {
     if (len < 2) return;
 
-    // 一阶高通滤波器
-    // y[n] = α * (y[n-1] + x[n] - x[n-1])
-    // α = RC / (RC + dt) = 1 / (1 + 2πf*dt)
-
-    float dt = 1.0f / sample_rate;
-    float rc = 1.0f / (2.0f * 3.14159265f * cutoff_hz);
-    float alpha = rc / (rc + dt);
-
-    float prev_input = data[0];
-    float prev_output = 0.0f;
+    BiquadHPF f;
+    biquad_init(&f, cutoff_hz, sample_rate);
 
     for (size_t i = 0; i < len; i++) {
-        float input = data[i];
-        float output = alpha * (prev_output + input - prev_input);
-        data[i] = output;
-        prev_input = input;
-        prev_output = output;
+        data[i] = biquad_process(&f, data[i]);
     }
 }
 
@@ -121,8 +143,8 @@ void dsp_highpass_filter(float *data, size_t len, float cutoff_hz, float sample_
 void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t len, float sample_rate) {
     if (len == 0) return;
 
-    // 先减去均值，彻底去除 DC 分量（重力）
-    float mean = 0.0f;
+    // 减去均值去除 DC 分量（重力）
+    double mean = 0.0;
     for (size_t i = 0; i < len; i++) mean += accel[i];
     mean /= len;
 
@@ -131,19 +153,18 @@ void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t
     // 梯形积分（输入已去 DC）
     velocity[0] = 0.0f;
     for (size_t i = 1; i < len; i++) {
-        float a = (accel[i] - mean) + (accel[i-1] - mean);
+        float a = (float)((double)accel[i] - mean) + (float)((double)accel[i-1] - mean);
         velocity[i] = velocity[i-1] + a * 0.5f * dt;
     }
 
-    // 转换单位: g → mm/s
-    // 1 g = 9.8 m/s² = 9800 mm/s²
+    // 转换单位: g → mm/s (1 g = 9800 mm/s²)
     for (size_t i = 0; i < len; i++) {
         velocity[i] *= 9800.0f;
     }
 }
 
 // =====================================================
-// 综合特征计算
+// 综合特征计算 (v3.0 — 二阶 HPF + 速度后滤波)
 // =====================================================
 
 void dsp_compute_features(
@@ -152,7 +173,7 @@ void dsp_compute_features(
     float *x_velocity, float *y_velocity, float *z_velocity,
     float *x_kurtosis, float *y_kurtosis, float *z_kurtosis
 ) {
-    // 分配临时缓冲区
+    // 分配临时缓冲区（逐步分配，失败时释放已分配的）
     float *velocity_x = (float *)malloc(len * sizeof(float));
     float *velocity_y = (float *)malloc(len * sizeof(float));
     float *velocity_z = (float *)malloc(len * sizeof(float));
@@ -160,32 +181,46 @@ void dsp_compute_features(
 
     if (!velocity_x || !velocity_y || !velocity_z || !accel_filtered) {
         Serial.printf("[%s] 内存分配失败!\n", TAG);
+        if (velocity_x) free(velocity_x);
+        if (velocity_y) free(velocity_y);
+        if (velocity_z) free(velocity_z);
+        if (accel_filtered) free(accel_filtered);
         *x_velocity = *y_velocity = *z_velocity = 0.0f;
         *x_kurtosis = *y_kurtosis = *z_kurtosis = 3.0f;
         return;
     }
 
-    // 高通滤波截止频率（去除直流分量和低频漂移）
-    float cutoff_hz = 1.0f;  // 1 Hz
+    // 高通滤波截止频率
+    float accel_hp_cutoff = 1.0f;    // 加速度 HPF: 1 Hz（去 DC + 低频漂移）
+    float velocity_hp_cutoff = 0.5f; // 速度后滤波: 0.5 Hz（去积分漂移）
+
+    // 速度 HPF 滤波器（三轴共用一个系数，但各自独立状态）
+    BiquadHPF vel_hpf_x, vel_hpf_y, vel_hpf_z;
+    biquad_init(&vel_hpf_x, velocity_hp_cutoff, sample_rate);
+    biquad_init(&vel_hpf_y, velocity_hp_cutoff, sample_rate);
+    biquad_init(&vel_hpf_z, velocity_hp_cutoff, sample_rate);
 
     // 处理 X 轴
     memcpy(accel_filtered, accel_x, len * sizeof(float));
-    dsp_highpass_filter(accel_filtered, len, cutoff_hz, sample_rate);
+    dsp_highpass_filter(accel_filtered, len, accel_hp_cutoff, sample_rate);
     dsp_integrate_accel_to_velocity(accel_filtered, velocity_x, len, sample_rate);
+    for (size_t i = 0; i < len; i++) velocity_x[i] = biquad_process(&vel_hpf_x, velocity_x[i]);
     *x_velocity = dsp_calc_rms(velocity_x, len);
     *x_kurtosis = dsp_calc_kurtosis(accel_filtered, len);
 
     // 处理 Y 轴
     memcpy(accel_filtered, accel_y, len * sizeof(float));
-    dsp_highpass_filter(accel_filtered, len, cutoff_hz, sample_rate);
+    dsp_highpass_filter(accel_filtered, len, accel_hp_cutoff, sample_rate);
     dsp_integrate_accel_to_velocity(accel_filtered, velocity_y, len, sample_rate);
+    for (size_t i = 0; i < len; i++) velocity_y[i] = biquad_process(&vel_hpf_y, velocity_y[i]);
     *y_velocity = dsp_calc_rms(velocity_y, len);
     *y_kurtosis = dsp_calc_kurtosis(accel_filtered, len);
 
     // 处理 Z 轴
     memcpy(accel_filtered, accel_z, len * sizeof(float));
-    dsp_highpass_filter(accel_filtered, len, cutoff_hz, sample_rate);
+    dsp_highpass_filter(accel_filtered, len, accel_hp_cutoff, sample_rate);
     dsp_integrate_accel_to_velocity(accel_filtered, velocity_z, len, sample_rate);
+    for (size_t i = 0; i < len; i++) velocity_z[i] = biquad_process(&vel_hpf_z, velocity_z[i]);
     *z_velocity = dsp_calc_rms(velocity_z, len);
     *z_kurtosis = dsp_calc_kurtosis(accel_filtered, len);
 
@@ -195,13 +230,13 @@ void dsp_compute_features(
     free(velocity_z);
     free(accel_filtered);
 
-    Serial.printf("[%s] 特征计算完成: Vx=%.2f, Vy=%.2f, Vz=%.2f mm/s | Kx=%.2f, Ky=%.2f, Kz=%.2f\n",
+    Serial.printf("[%s] v3.0 特征: Vx=%.2f Vy=%.2f Vz=%.2f mm/s | Kx=%.2f Ky=%.2f Kz=%.2f\n",
                   TAG, *x_velocity, *y_velocity, *z_velocity,
                   *x_kurtosis, *y_kurtosis, *z_kurtosis);
 }
 
 // =====================================================
-// 报警判断
+// 报警判断（修复峭度比较逻辑）
 // =====================================================
 
 uint8_t dsp_evaluate_alarm(
@@ -209,20 +244,23 @@ uint8_t dsp_evaluate_alarm(
     float x_kurtosis, float y_kurtosis, float z_kurtosis,
     float velocity_threshold, float kurtosis_threshold
 ) {
-    // 找出三轴中的最大值
+    // 速度取绝对值（速度 RMS 本身非负，但防御性编程）
     float max_velocity = fmaxf(fmaxf(fabsf(x_velocity), fabsf(y_velocity)), fabsf(z_velocity));
-    float max_kurtosis = fmaxf(fmaxf(fabsf(x_kurtosis), fabsf(y_kurtosis)), fabsf(z_kurtosis));
+
+    // 峭度直接比较原值（不取 fabsf，峭度理论 ≥ 1）
+    float max_kurtosis = fmaxf(fmaxf(x_kurtosis, y_kurtosis), z_kurtosis);
+    if (max_kurtosis < 1.0f) max_kurtosis = 3.0f;  // 异常值保护
 
     bool velocity_alarm = (max_velocity > velocity_threshold);
     bool kurtosis_alarm = (max_kurtosis > kurtosis_threshold);
 
     if (velocity_alarm && kurtosis_alarm) {
-        return ALARM_STATUS_CRITICAL;  // 双超标
+        return ALARM_STATUS_CRITICAL;
     } else if (velocity_alarm) {
-        return ALARM_STATUS_RMS_WARN;  // 速度超标
+        return ALARM_STATUS_RMS_WARN;
     } else if (kurtosis_alarm) {
-        return ALARM_STATUS_KURT_WARN; // 峭度超标
+        return ALARM_STATUS_KURT_WARN;
     } else {
-        return ALARM_STATUS_NORMAL;    // 正常
+        return ALARM_STATUS_NORMAL;
     }
 }

@@ -105,7 +105,7 @@
 #define FIFO_WATERMARK_SAMPLES         128
 #define FIFO_WATERMARK_BYTES           (FIFO_WATERMARK_SAMPLES * FIFO_BYTES_PER_SAMPLE)
 
-#define SPI_MUTEX_TIMEOUT_MS           10
+#define SPI_MUTEX_TIMEOUT_MS           100
 
 // =====================================================
 // 函数声明

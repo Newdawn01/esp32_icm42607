@@ -46,15 +46,12 @@ bool storage_write_csv_row(const CSVDataRow *row) {
     char filepath[32];
     snprintf(filepath, sizeof(filepath), CSV_FILE_FORMAT, date);
 
-    // 打开文件（追加模式）
     File file = LittleFS.open(filepath, "a");
     if (!file) {
         Serial.printf("[%s] 无法打开文件: %s\n", TAG, filepath);
         return false;
     }
 
-    // 写入 CSV 行
-    // 格式: 时间戳,X_速度,X_峭度,Y_速度,Y_峭度,Z_速度,Z_峭度,报警状态
     char line[128];
     snprintf(line, sizeof(line), "%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d\n",
              row->timestamp,
@@ -66,8 +63,12 @@ bool storage_write_csv_row(const CSVDataRow *row) {
     file.print(line);
     file.close();
 
-    // 检查是否需要清理旧文件
-    storage_cleanup_old_files();
+    // 每 60 次写入清理一次（约 1 小时），避免每次写 CSV 都遍历目录
+    static uint16_t write_count = 0;
+    if (++write_count >= 60) {
+        write_count = 0;
+        storage_cleanup_old_files();
+    }
 
     return true;
 }
