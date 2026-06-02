@@ -14,6 +14,12 @@
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
 #include <LittleFS.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
+
+// 波形采集：外部声明（main.ino 中定义）
+extern volatile bool g_sampling_active;
 
 static const char *TAG = "WEB";
 
@@ -95,16 +101,27 @@ static void handle_get_realtime(AsyncWebServerRequest *request) {
 }
 
 static void handle_get_history(AsyncWebServerRequest *request) {
-    // 读取历史数据
-    char *buffer = (char *)malloc(65536);  // 64KB 缓冲区
-    if (!buffer) {
-        request->send(500, "text/plain", "内存不足");
-        return;
+    // 解析 hours 参数（默认 72 = 3 天）
+    int hours = 72;
+    if (request->hasParam("hours")) {
+        hours = atoi(request->getParam("hours")->value().c_str());
+        if (hours < 1) hours = 1;
+        if (hours > 168) hours = 168;  // 最多 7 天
     }
 
-    size_t len = storage_read_all_history(buffer, 65536);
-    request->send(200, "text/csv", buffer);
-    free(buffer);
+    // 流式传输历史数据，避免大缓冲区
+    AsyncResponseStream *response = request->beginResponseStream("text/csv");
+    response->addHeader("Cache-Control", "no-cache");
+    response->addHeader("Access-Control-Allow-Origin", "*");
+
+    // CSV 头
+    response->print("timestamp,x_velocity,x_kurtosis,y_velocity,y_kurtosis,z_velocity,z_kurtosis,alarm_status\n");
+
+    // 计算需要读取的天数（每分钟一条，每天约 1440 条）
+    int max_days = (hours + 23) / 24;  // 向上取整
+    storage_stream_history(response, max_days, hours);
+
+    request->send(response);
 }
 
 static void handle_post_config(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
@@ -143,6 +160,19 @@ static void handle_post_config(AsyncWebServerRequest *request, uint8_t *data, si
         g_config.sample_interval_min = doc["sample_interval_min"];
     }
 
+    // 管理员密码修改（需要旧密码验证）
+    if (!doc["new_password"].isNull()) {
+        uint32_t old_pwd = doc["old_password"] | 0;
+        uint32_t new_pwd = doc["new_password"];
+        if (old_pwd == g_config.admin_password && new_pwd >= 100000 && new_pwd <= 999999) {
+            g_config.admin_password = new_pwd;
+            Serial.printf("[WEB] 管理员密码已修改\n");
+        } else {
+            request->send(403, "application/json", "{\"error\":\"旧密码错误或新密码格式不对\"}");
+            return;
+        }
+    }
+
     // 保存配置
     config_save();
 
@@ -153,6 +183,7 @@ static void handle_get_status(AsyncWebServerRequest *request) {
     JsonDocument doc;
 
     // 设备信息
+    doc["firmware_version"] = "1.0";
     doc["device_addr"] = g_config.device_address;
     doc["wifi_ssid"] = g_config.ssid;
     doc["wifi_rssi"] = WiFi.RSSI();
@@ -249,8 +280,137 @@ static void handle_post_wifi(AsyncWebServerRequest *request, uint8_t *data, size
 }
 
 // =====================================================
-// 公共接口实现
+// OTA 固件升级
 // =====================================================
+static size_t ota_written = 0;
+
+static void handle_get_ota(AsyncWebServerRequest *request) {
+    String html = R"(
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OTA 固件升级</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 500px; margin: 40px auto; padding: 20px; background: #f5f7fa; }
+        h1 { color: #1a1a2e; font-size: 20px; }
+        .card { background: #fff; border-radius: 12px; padding: 24px; border: 1px solid #e8ecf1; margin-bottom: 16px; }
+        .warn { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px; border-radius: 4px; font-size: 13px; margin-bottom: 16px; }
+        .info { background: #e8f4f8; border-left: 4px solid #2196F3; padding: 12px; border-radius: 4px; font-size: 13px; margin-bottom: 16px; }
+        .ok { background: #d4edda; border-left: 4px solid #28a745; padding: 12px; border-radius: 4px; font-size: 13px; display: none; }
+        .err { background: #f8d7da; border-left: 4px solid #dc3545; padding: 12px; border-radius: 4px; font-size: 13px; display: none; }
+        input[type=file] { margin: 10px 0; }
+        button { width: 100%; padding: 12px; background: #0066cc; color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 15px; margin-top: 10px; }
+        button:hover { background: #0055aa; }
+        button:disabled { background: #999; cursor: not-allowed; }
+        .progress { width: 100%; height: 20px; background: #e8ecf1; border-radius: 10px; overflow: hidden; margin: 10px 0; display: none; }
+        .progress-bar { height: 100%; background: #0066cc; width: 0%; transition: width 0.3s; text-align: center; color: #fff; font-size: 11px; line-height: 20px; }
+        .back { display: inline-block; margin-bottom: 16px; color: #0066cc; text-decoration: none; font-size: 14px; }
+        .back:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <a class="back" href="/">← 返回主页</a>
+    <h1> OTA 固件升级</h1>
+    <div class="card">
+        <div class="warn"><b>注意：</b>升级过程中请勿断电或关闭页面，否则可能导致设备变砖。</div>
+        <div class="info">当前固件版本可通过串口日志查看。上传 .bin 固件文件后点击「开始升级」。</div>
+        <form id="otaForm">
+            <input type="file" id="firmware" accept=".bin" required>
+            <div class="progress" id="progress">
+                <div class="progress-bar" id="bar">0%</div>
+            </div>
+            <button type="submit" id="btn">开始升级</button>
+        </form>
+        <div class="ok" id="ok">✅ 固件升级成功！设备正在重启...</div>
+        <div class="err" id="err">❌ 升级失败</div>
+    </div>
+    <script>
+        document.getElementById('otaForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const file = document.getElementById('firmware').files[0];
+            if (!file) return;
+            const btn = document.getElementById('btn');
+            const progress = document.getElementById('progress');
+            const bar = document.getElementById('bar');
+            const okDiv = document.getElementById('ok');
+            const errDiv = document.getElementById('err');
+            btn.disabled = true; btn.textContent = '上传中...';
+            progress.style.display = 'block'; okDiv.style.display = 'none'; errDiv.style.display = 'none';
+            try {
+                const xhr = new XMLHttpRequest();
+                xhr.open('POST', '/api/ota', true);
+                xhr.upload.onprogress = (ev) => {
+                    if (ev.lengthComputable) {
+                        const pct = Math.round(ev.loaded / ev.total * 100);
+                        bar.style.width = pct + '%'; bar.textContent = pct + '%';
+                    }
+                };
+                xhr.onload = () => {
+                    if (xhr.status === 200) {
+                        okDiv.style.display = 'block'; btn.textContent = '升级完成';
+                    } else {
+                        errDiv.style.display = 'block'; errDiv.textContent = '❌ ' + xhr.responseText;
+                        btn.disabled = false; btn.textContent = '重试';
+                    }
+                };
+                xhr.onerror = () => { errDiv.style.display = 'block'; btn.disabled = false; btn.textContent = '重试'; };
+                xhr.send(file);
+            } catch(e) { errDiv.style.display = 'block'; btn.disabled = false; btn.textContent = '重试'; }
+        };
+    </script>
+</body>
+</html>
+    )";
+    request->send(200, "text/html", html);
+}
+
+static esp_ota_handle_t ota_handle = 0;
+static const esp_partition_t *ota_partition = NULL;
+
+static void handle_ota_upload(AsyncWebServerRequest *request, String filename, size_t index,
+                               uint8_t *data, size_t len, bool final) {
+    if (!index) {
+        // 新上传开始 — 选择下一个 OTA 分区
+        ota_written = 0;
+        ota_partition = esp_ota_get_next_update_partition(NULL);
+        if (!ota_partition) {
+            Serial.printf("[OTA] 无法找到下一个 OTA 分区\n");
+            request->send(500, "text/plain", "无可用 OTA 分区");
+            return;
+        }
+        Serial.printf("[OTA] 目标分区: %s (offset 0x%08X)\n",
+                      ota_partition->label, ota_partition->address);
+        if (esp_ota_begin(ota_partition, OTA_SIZE_UNKNOWN, &ota_handle) != ESP_OK) {
+            Serial.printf("[OTA] esp_ota_begin 失败\n");
+            request->send(500, "text/plain", "OTA 初始化失败");
+            return;
+        }
+        Serial.printf("[OTA] 开始接收固件: %s\n", filename.c_str());
+    }
+    if (esp_ota_write(ota_handle, data, len) != ESP_OK) {
+        Serial.printf("[OTA] esp_ota_write 失败\n");
+    } else {
+        ota_written += len;
+        Serial.printf("[OTA] 已接收: %u bytes\n", ota_written);
+    }
+    if (final) {
+        if (esp_ota_end(ota_handle) == ESP_OK &&
+            esp_ota_set_boot_partition(ota_partition) == ESP_OK) {
+            Serial.printf("[OTA] 固件写入成功: %u bytes, 分区: %s\n", ota_written, ota_partition->label);
+            request->send(200, "text/plain", "OK");
+            delay(1000);
+            ESP.restart();
+        } else {
+            Serial.printf("[OTA] OTA 完成失败\n");
+            request->send(500, "text/plain", "写入失败");
+        }
+    }
+}
+
+// =====================================================
+// 公共接口实现
 
 bool network_init(void) {
     // 检查是否有保存的 WiFi 配置
@@ -275,6 +435,100 @@ bool network_init(void) {
     }
 }
 
+// =====================================================
+// 波形采集 API — GET /api/waveform?axis=0&ms=500
+// 返回二进制: [sampleCount:u32][sampleRate:u32][samples:float32...]
+// =====================================================
+static void handle_get_waveform(AsyncWebServerRequest *request) {
+    // 如果正在周期采样，拒绝
+    if (g_sampling_active) {
+        request->send(503, "text/plain", "采样进行中，请稍后");
+        return;
+    }
+
+    int axis = 0;   // 0=X, 1=Y, 2=Z
+    int ms = 500;   // 默认 500ms
+    if (request->hasParam("axis")) axis = atoi(request->getParam("axis")->value().c_str());
+    if (request->hasParam("ms"))   ms = atoi(request->getParam("ms")->value().c_str());
+    if (axis < 0 || axis > 2) axis = 0;
+    if (ms < 100) ms = 100;
+    if (ms > 2000) ms = 2000;
+
+    // ODR → Hz 映射（与 main.ino 一致）
+    uint32_t sample_rate = 800;
+    switch (g_config.accel_odr) {
+        case 0x05: sample_rate = 1600; break;
+        case 0x06: sample_rate = 800;  break;
+        case 0x07: sample_rate = 400;  break;
+        case 0x08: sample_rate = 200;  break;
+        case 0x09: sample_rate = 100;  break;
+        case 0x0A: sample_rate = 50;   break;
+        case 0x0B: sample_rate = 25;   break;
+        case 0x0C: sample_rate = 12;   break;
+    }
+    uint32_t num_samples = (uint32_t)sample_rate * ms / 1000;
+    if (num_samples > 8000) num_samples = 8000;  // 安全上限
+
+    // 分配缓冲区: 8 bytes header + N*4 bytes float32
+    size_t buf_size = 8 + num_samples * 4;
+    uint8_t *buf = (uint8_t *)malloc(buf_size);
+    if (!buf) {
+        request->send(500, "text/plain", "内存不足");
+        return;
+    }
+
+    Serial.printf("[WAVEFORM] axis=%d ms=%d rate=%lu n=%lu\n", axis, ms, sample_rate, num_samples);
+
+    // 唤醒传感器，配置为连续采样
+    sensor_wakeup();
+    delay(10);
+
+    // 清空 FIFO
+    sensor_write_reg(ICM42607_REG_FIFO_CONFIG1, FIFO_CONFIG1_STREAM | FIFO_CONFIG1_BYPASS);
+    delayMicroseconds(100);
+    sensor_write_reg(ICM42607_REG_FIFO_CONFIG1, FIFO_CONFIG1_STREAM | FIFO_CONFIG1_NORMAL);
+    delay(1);
+
+    // 采集原始数据
+    float sens = sensor_get_accel_sensitivity(g_config.accel_fs);
+    uint32_t collected = 0;
+    float *samples = (float *)(buf + 8);
+    unsigned long start_ms = millis();
+    unsigned long timeout_ms = ms * 3;
+
+    while (collected < num_samples && (millis() - start_ms) < timeout_ms) {
+        uint16_t fifo_count = sensor_fifo_level();
+        if (fifo_count < 1) {
+            delayMicroseconds(500);
+            continue;
+        }
+
+        // 读一批
+        int16_t raw[128 * 3];  // 最多 128 个样本
+        uint16_t to_read = (fifo_count > 128) ? 128 : fifo_count;
+        uint16_t read_n = sensor_fifo_burst_read(raw, to_read);
+
+        for (uint16_t i = 0; i < read_n && collected < num_samples; i++) {
+            samples[collected++] = raw[i * 3 + axis] / sens;
+        }
+    }
+
+    // 传感器回到低功耗
+    sensor_enter_low_power();
+
+    // 填写 header
+    memcpy(buf, &collected, 4);
+    memcpy(buf + 4, &sample_rate, 4);
+
+    Serial.printf("[WAVEFORM] 采集完成: %lu samples\n", collected);
+
+    // 发送二进制响应
+    AsyncWebServerResponse *response = request->beginResponse_P(200, "application/octet-stream", buf, buf_size);
+    response->addHeader("Access-Control-Allow-Origin", "*");
+    request->send(response);
+    free(buf);
+}
+
 void web_server_start(void) {
     // 创建服务器实例
     server = new AsyncWebServer(80);
@@ -289,7 +543,12 @@ void web_server_start(void) {
     server->on("/api/history", HTTP_GET, handle_get_history);
     server->on("/api/config", HTTP_POST, NULL, NULL, handle_post_config);
     server->on("/api/status", HTTP_GET, handle_get_status);
+    server->on("/ota", HTTP_GET, handle_get_ota);
+    server->on("/api/ota", HTTP_POST,
+        [](AsyncWebServerRequest *request) {},
+        handle_ota_upload);
     server->on("/api/scan", HTTP_GET, handle_get_scan);
+    server->on("/api/waveform", HTTP_GET, handle_get_waveform);
     server->on("/api/wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
         Serial.printf("[%s] GET /api/wifi called\n", TAG);
         if (!request->hasParam("ssid")) {
@@ -336,7 +595,7 @@ void web_server_start(void) {
 </head>
 <body>
     <h1>振动传感器配网</h1>
-    <div class="tip"><b>重要：</b>请确保手机已关闭移动数据，仅通过本热点 VIBE_SENSOR_AP 联网</div>
+    <div class="tip"><b>重要：</b>请确保手机已关闭移动数据，仅通过本热点 <span id="apName">VIBE_XX</span> 联网</div>
     <form id="wifiForm">
         <label>WiFi 名称 (2.4GHz):</label>
         <input type="text" id="ssid" placeholder="输入 2.4G WiFi 名称" required>
@@ -348,12 +607,14 @@ void web_server_start(void) {
     <div id="result" style="display:none;">
         <div class="step"><b>提交后请按以下步骤判断结果：</b><br>
         1. 等待约 30-45 秒<br>
-        2. 如果 <b>VIBE_SENSOR_AP 热点消失</b> → <span style="color:green;">连接成功</span>，传感器已加入你家 WiFi<br>
-        3. 如果 <b>VIBE_SENSOR_AP 重新出现</b> → <span style="color:red;">连接失败</span>，检查密码或 WiFi 是否为 2.4GHz<br>
+        2. 如果 <b>热点消失</b> → <span style="color:green;">连接成功</span>，传感器已加入你家 WiFi<br>
+        3. 如果 <b>热点重新出现</b> → <span style="color:red;">连接失败</span>，检查密码或 WiFi 是否为 2.4GHz<br>
         4. 设备 LED 闪烁: <b>慢闪(1s)</b>=已连网, <b>快闪(200ms)</b>=AP等待配网</div>
         <div class="ok">连接成功后，在上位机软件输入传感器 IP 即可接收数据（IP 可从串口输出查看）</div>
     </div>
     <script>
+        // 显示当前 AP 名称
+        document.getElementById('apName').textContent = location.hostname === '192.168.4.1' ? document.title : 'VIBE_XX';
         const btn = document.getElementById('btn');
         const statusDiv = document.getElementById('status');
         const resultDiv = document.getElementById('result');
@@ -388,13 +649,34 @@ void web_server_start(void) {
         request->send(200, "text/html", html);
     });
 
-    // 静态文件服务 — 从 LittleFS 根目录服务 index.html
-    // 文件不存在时自动降级到内联页面
-    server->serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
+    // 静态文件服务 — 按需查找 LittleFS，不存在则回退
+    // 注意：onNotFound 只在所有已注册路由都不匹配时才调用
+    // 所以 /ota、/api/* 等路由会先被匹配，不会走到这里
+    server->onNotFound([](AsyncWebServerRequest *request) {
+        String url = request->url();
+        Serial.printf("[%s] NotFound: %s\n", TAG, url.c_str());
+        // 去除尾部斜杠后重试（/ota/ → /ota）
+        if (url.endsWith("/")) {
+            url.remove(url.length() - 1);
+        }
+        // 尝试从 LittleFS 提供文件（仅当 URL 以 "." 结尾，说明是静态文件）
+        if (url.indexOf(".") > 0 && LittleFS.exists(url)) {
+            request->send(LittleFS, url);
+        } else if (LittleFS.exists("/index.html")) {
+            // SPA：非文件请求都返回 index.html
+            request->send(LittleFS, "/index.html", "text/html");
+        } else {
+            request->redirect("/config");
+        }
+    });
 
-    // 根路径回退（当 LittleFS 没有 index.html 时）
+    // 根路径明确处理
     server->on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-        request->redirect("/config");
+        if (LittleFS.exists("/index.html")) {
+            request->send(LittleFS, "/index.html", "text/html");
+        } else {
+            request->redirect("/config");
+        }
     });
 
     // 启动服务器
@@ -435,7 +717,10 @@ void mdns_stop(void) {
 
 void enter_ap_mode(void) {
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASSWORD);
+    // 动态生成 AP 名称：VIBE_XX（XX 为设备地址编号）
+    char ap_ssid[32];
+    snprintf(ap_ssid, sizeof(ap_ssid), "VIBE_%02d", g_config.device_address);
+    WiFi.softAP(ap_ssid, AP_PASSWORD);
 
     // 配置 AP IP
     IPAddress local_ip(192, 168, 4, 1);
@@ -444,7 +729,7 @@ void enter_ap_mode(void) {
     WiFi.softAPConfig(local_ip, gateway, subnet);
 
     Serial.printf("[%s] AP 模式已启动: %s, IP: %s\n",
-                  TAG, AP_SSID, WiFi.softAPIP().toString().c_str());
+                  TAG, ap_ssid, WiFi.softAPIP().toString().c_str());
 }
 
 bool wifi_connect(const char *ssid, const char *password, uint32_t timeout_ms) {

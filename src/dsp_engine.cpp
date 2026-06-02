@@ -1,7 +1,7 @@
 /**
  * @file dsp_engine.cpp
  * @brief 数字信号处理引擎实现
- * @version 2.0
+ * @version 2.1 — 修复 Z 轴重力 DC 残余导致速度飙升
  */
 
 #include "dsp_engine.h"
@@ -115,18 +115,24 @@ void dsp_highpass_filter(float *data, size_t len, float cutoff_hz, float sample_
 }
 
 // =====================================================
-// 积分
+// 积分（含 DC 去除）
 // =====================================================
 
 void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t len, float sample_rate) {
     if (len == 0) return;
 
+    // 先减去均值，彻底去除 DC 分量（重力）
+    float mean = 0.0f;
+    for (size_t i = 0; i < len; i++) mean += accel[i];
+    mean /= len;
+
     float dt = 1.0f / sample_rate;
 
-    // 梯形积分
+    // 梯形积分（输入已去 DC）
     velocity[0] = 0.0f;
     for (size_t i = 1; i < len; i++) {
-        velocity[i] = velocity[i-1] + (accel[i] + accel[i-1]) * 0.5f * dt;
+        float a = (accel[i] - mean) + (accel[i-1] - mean);
+        velocity[i] = velocity[i-1] + a * 0.5f * dt;
     }
 
     // 转换单位: g → mm/s
@@ -146,7 +152,7 @@ void dsp_compute_features(
     float *x_velocity, float *y_velocity, float *z_velocity,
     float *x_kurtosis, float *y_kurtosis, float *z_kurtosis
 ) {
-    // 分配临时缓冲区（在栈上）
+    // 分配临时缓冲区
     float *velocity_x = (float *)malloc(len * sizeof(float));
     float *velocity_y = (float *)malloc(len * sizeof(float));
     float *velocity_z = (float *)malloc(len * sizeof(float));

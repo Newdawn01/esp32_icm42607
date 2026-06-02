@@ -90,4 +90,13 @@ bool storage_file_exists(const char *path);
  */
 void storage_list_files(void (*callback)(const char *filename));
 
+/**
+ * @brief 流式输出历史数据（避免大缓冲区）
+ * @param out 输出流（AsyncResponseStream 或 Print）
+ * @param max_days 最多读取最近几天的文件
+ * @param hours 需要最近多少小时的数据（用于精确过滤）
+ */
+class Print;
+void storage_stream_history(Print *out, int max_days, int hours);
+
 #endif // STORAGE_MANAGER_H

@@ -6,7 +6,7 @@
 <title>振动监测系统</title>
 <meta name="description" content="ESP32 ICM42607 振动传感器实时监测系统">
 <meta name="theme-color" content="#0066cc">
-<script>const DEV_MODE = true;</script>
+<script>const DEV_MODE = false;</script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;background:#f5f7fa;color:#333;min-height:100vh;-webkit-font-smoothing:antialiased}
@@ -93,6 +93,7 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
 @keyframes tabAlarm{0%,100%{opacity:1}50%{opacity:.4}}
 .chart-area{background:#fff;border-radius:12px;padding:20px;border:1px solid #e8ecf1;min-height:320px}
 .chart-area .chart-title{font-size:13px;color:#666;text-align:center;margin-bottom:12px;font-weight:500}
+#histInfo{background:#f0f6ff;border-radius:6px;padding:6px 10px;text-align:center}
 #chart{min-height:280px;position:relative}
 #chart canvas{max-width:100%}
 .chart-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;height:280px;color:#999}
@@ -118,7 +119,8 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
 .ctrl-panel .field{margin-bottom:16px}
 .ctrl-panel .field label{display:block;font-size:12px;color:#999;margin-bottom:4px;font-weight:500}
 .ctrl-panel .field input{width:100%;padding:8px 12px;border:1px solid #d0d5dd;border-radius:8px;font-size:14px;font-family:inherit;background:#fff}
-.ctrl-panel .field input:focus{outline:none;border-color:#0066cc;box-shadow:0 0 0 3px rgba(0,102,204,.1)}
+.ctrl-panel .field input:focus,.ctrl-panel .field select:focus{outline:none;border-color:#0066cc;box-shadow:0 0 0 3px rgba(0,102,204,.1)}
+.ctrl-panel .field select{width:100%;padding:8px 12px;border:1px solid #d0d5dd;border-radius:8px;font-size:14px;font-family:inherit;background:#fff;cursor:pointer}
 .ctrl-panel .hint{font-size:11px;color:#aaa;margin-top:4px}
 .ctrl-panel .btn-row{display:flex;gap:8px;margin-top:20px}
 .ctrl-panel .btn-row .btn{flex:1}
@@ -161,7 +163,7 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
 
 <header role="banner">
   <div>
-    <h1>📊 振动监测系统</h1>
+    <h1>📊 振动监测系统 <span id="fwVer" style="font-size:11px;color:#999;font-weight:400"></span></h1>
     <div class="sub" id="devCount" aria-live="polite">就绪</div>
   </div>
   <div class="actions" style="display:flex;gap:8px">
@@ -244,7 +246,17 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
       <span class="tab" onclick="setParam('crest',this)" role="tab" aria-selected="false" tabindex="-1">波峰系数</span>
     </div>
     <div class="chart-area" aria-label="趋势图表">
-      <div class="chart-title" id="chartLabel">X 轴 — 速度有效值趋势</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+        <div class="chart-title" id="chartLabel" style="margin-bottom:0">X 轴 — 速度有效值趋势</div>
+        <div style="display:flex;gap:4px;align-items:center">
+          <span style="font-size:11px;color:#999;margin-right:4px">时间范围:</span>
+          <span class="tab" onclick="setHistoryRange(1,this)" style="padding:3px 10px;font-size:11px" role="tab">1h</span>
+          <span class="tab" onclick="setHistoryRange(6,this)" style="padding:3px 10px;font-size:11px" role="tab">6h</span>
+          <span class="tab" onclick="setHistoryRange(24,this)" style="padding:3px 10px;font-size:11px" role="tab">24h</span>
+          <span class="tab active" onclick="setHistoryRange(72,this)" style="padding:3px 10px;font-size:11px" role="tab">3天</span>
+        </div>
+      </div>
+      <div id="histInfo" style="font-size:11px;color:#999;margin-bottom:8px"></div>
       <div id="chart"></div>
     </div>
     <!-- 时域波形 -->
@@ -252,9 +264,9 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
       <div class="wf-toolbar">
         <span class="wf-title">📡 时域波形</span>
         <select id="wfAxis" aria-label="选择轴向">
+          <option value="2" selected>Z 轴</option>
           <option value="0">X 轴</option>
           <option value="1">Y 轴</option>
-          <option value="2">Z 轴</option>
         </select>
         <select id="wfDuration" aria-label="采集时长">
           <option value="200">200 ms</option>
@@ -288,13 +300,50 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
     <input type="number" id="cfgKurtThr" value="10.0" step="0.1" min="0">
   </div>
   <div class="field">
-    <label>管理员密码（4位数字）</label>
-    <input type="password" id="cfgPwd" maxlength="4" pattern="[0-9]{4}" placeholder="1234" inputmode="numeric">
-    <div class="hint">固件默认密码：1234</div>
+    <label>采样率 (Hz)</label>
+    <select id="cfgSampleRate">
+      <option value="0x05">1600 Hz</option>
+      <option value="0x06">800 Hz</option>
+      <option value="0x07">400 Hz</option>
+      <option value="0x08">200 Hz</option>
+      <option value="0x09">100 Hz</option>
+      <option value="0x0A">50 Hz</option>
+      <option value="0x0B">25 Hz</option>
+      <option value="0x0C">12.5 Hz</option>
+    </select>
   </div>
+  <div class="field">
+    <label>采样时长 (秒)</label>
+    <input type="number" id="cfgDuration" value="1" step="1" min="1" max="10">
+  </div>
+  <div class="field">
+    <label>采样间隔 (分钟)</label>
+    <input type="number" id="cfgInterval" value="1" step="1" min="1" max="60">
+  </div>
+  <div class="field">
+    <label>管理员密码（6位数字）</label>
+    <input type="password" id="cfgPwd" maxlength="6" pattern="[0-9]{6}" placeholder="123456" inputmode="numeric">
+    <div class="hint">下发配置时需要验证，默认：123456</div>
+  </div>
+  <details style="margin-top:12px">
+    <summary style="font-size:12px;color:#666;cursor:pointer">修改管理员密码</summary>
+    <div class="field" style="margin-top:8px">
+      <label>旧密码</label>
+      <input type="password" id="oldPwd" maxlength="6" pattern="[0-9]{6}" inputmode="numeric">
+    </div>
+    <div class="field">
+      <label>新密码（6位数字）</label>
+      <input type="password" id="newPwd" maxlength="6" pattern="[0-9]{6}" inputmode="numeric">
+    </div>
+    <button class="btn" onclick="changePassword()" style="width:100%;font-size:12px;margin-top:8px">修改密码</button>
+  </details>
   <div class="btn-row">
     <button class="btn" onclick="closeControlPanel()">取消</button>
     <button class="btn primary" onclick="sendThresholds()">下发配置</button>
+  </div>
+  <div style="margin-top:16px;padding-top:16px;border-top:1px solid #f0f0f0">
+    <a href="/ota" style="display:block;text-align:center;color:#0066cc;font-size:13px;text-decoration:none;padding:8px;border:1px solid #d0d5dd;border-radius:8px;margin-bottom:8px"> OTA 固件升级</a>
+    <button class="btn" onclick="downloadHistory()" style="width:100%;font-size:13px">📥 下载历史数据 (CSV)</button>
   </div>
 </div>
 
@@ -309,6 +358,7 @@ let selectedAxis = 0, selectedParam = 'velocity';
 let currentDetailIP = null, detailWS = null, detailUpdateTimer = null;
 let mockTimers = [];
 let velThreshold = 5.0, kurtThreshold = 10.0;
+let historyHours = 72;  // 默认加载 72 小时（3 天）历史数据
 const CACHE_KEY = 'vibe_devices';
 
 // ============= Simple Canvas Chart =============
@@ -360,11 +410,34 @@ class SimpleChart {
       ctx.fillStyle = '#999'; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
       ctx.fillText((maxV - (maxV - minV) * i / 5).toFixed(1), pad.left - 8, y + 4);
     }
-    ctx.fillStyle = '#999'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#999'; ctx.font = '11px sans-serif';
+    const spanHours = tRange / 3600;
+    const timeFmt = spanHours > 2
+      ? { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12: false }
+      : { hour:'2-digit', minute:'2-digit', second:'2-digit', hour12: false };
+    // 首标签左对齐
+    ctx.textAlign = 'left';
+    const firstLabel = new Date(timeArr[0] * 1000).toLocaleString('zh-CN', timeFmt);
+    ctx.fillText(firstLabel, pad.left, h - 8);
+    let lastEnd = pad.left + ctx.measureText(firstLabel).width;
+    // 中间标签智能避让
     const step = Math.max(1, Math.floor(timeArr.length / 6));
-    for (let i = 0; i < timeArr.length; i += step) {
+    for (let i = step; i < timeArr.length - 1; i += step) {
       const x = pad.left + ((timeArr[i] - tMin) / tRange) * cw;
-      ctx.fillText(new Date(timeArr[i] * 1000).toLocaleTimeString('zh-CN', { hour12: false }), x, h - 8);
+      const label = new Date(timeArr[i] * 1000).toLocaleString('zh-CN', timeFmt);
+      const tw = ctx.measureText(label).width;
+      if (x - tw / 2 > lastEnd + 6) {
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x, h - 8);
+        lastEnd = x + tw / 2;
+      }
+    }
+    // 尾标签右对齐
+    const lastLabel = new Date(timeArr[timeArr.length - 1] * 1000).toLocaleString('zh-CN', timeFmt);
+    const lastX = pad.left + cw;
+    if (lastX - ctx.measureText(lastLabel).width > lastEnd + 6) {
+      ctx.textAlign = 'right';
+      ctx.fillText(lastLabel, lastX, h - 8);
     }
     ctx.beginPath(); ctx.moveTo(pad.left, pad.top + ch);
     for (let i = 0; i < valueArr.length; i++) {
@@ -394,6 +467,30 @@ function loadDevicesFromCache() {
   try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '[]'); } catch(e) { return []; }
 }
 
+// ============= 非 DEV 模式：自动检测本机传感器 =============
+if (!DEV) {
+  const myIP = location.hostname;
+  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(myIP)) {
+    // 直接访问传感器 IP，自动添加本机
+    fetch('/api/status', { signal: AbortSignal.timeout(2000) })
+      .then(r => r.json()).then(d => {
+        if (d && d.device_addr !== undefined) {
+          // 显示固件版本
+          if (d.firmware_version) document.getElementById('fwVer').textContent = 'v' + d.firmware_version;
+          const name = '振动传感器-' + String(d.device_addr).padStart(2, '0') + ' (本机)';
+          addDeviceCard(myIP, name, d.device_addr);
+          DEVICES[myIP] = { name, addr: d.device_addr, ip: myIP, self: true };
+          startLiveWS(myIP, name);
+          document.getElementById('foundCount').textContent = '1';
+          document.getElementById('devCount').textContent = '已连接本机传感器';
+          document.getElementById('scanStatus').textContent = '本机已连接';
+          const e = document.getElementById('emptyState'); if (e) e.remove();
+          saveDevicesToCache();
+        }
+      }).catch(() => { console.log('本机检测失败，等待手动扫描'); });
+  }
+}
+
 // ============= Mock Data =============
 if (DEV) {
   const names = ['振动传感器-01', '振动传感器-02', '振动传感器-03'];
@@ -413,6 +510,27 @@ if (DEV) {
 }
 
 function mockWS(ip) {
+  // 生成模拟历史数据（过去 24 小时，每分钟一条）
+  if (!HISTORY[ip]) HISTORY[ip] = { time:[], v:[], k:[], d:[] };
+  const now = Date.now() / 1000;
+  const baseV = 2 + Math.random() * 3; // 基础速度
+  const baseK = 4 + Math.random() * 5; // 基础峭度
+  for (let i = 1440; i > 0; i--) {
+    const t = now - i * 60;
+    const drift = Math.sin(i / 120) * 1.5; // 缓慢漂移
+    const noise = (Math.random() - 0.5) * 0.8;
+    const vx = Math.max(0, baseV + drift + noise);
+    const vy = Math.max(0, baseV + drift * 0.7 + noise * 1.2);
+    const vz = Math.max(0, baseV + drift * 1.3 + noise * 0.6);
+    const kx = Math.max(2, baseK + Math.sin(i / 60) * 2 + (Math.random() - 0.5));
+    const ky = Math.max(2, baseK + Math.cos(i / 80) * 2 + (Math.random() - 0.5));
+    const kz = Math.max(2, baseK + Math.sin(i / 50) * 3 + (Math.random() - 0.5));
+    HISTORY[ip].time.push(t);
+    HISTORY[ip].v.push([vx, vy, vz]);
+    HISTORY[ip].k.push([kx, ky, kz]);
+    HISTORY[ip].d.push([vx*9, vy*9, vz*9]);
+  }
+  // 实时更新
   const timer = setInterval(() => {
     const alarm = Math.random() > 0.85 ? (Math.random() > 0.5 ? 3 : 1) : 0;
     const vx = +(Math.random() * 8), vy = +(Math.random() * 8), vz = +(Math.random() * 8);
@@ -424,14 +542,12 @@ function mockWS(ip) {
     const elKf = document.getElementById('mkf-'+s); if(elKf) elKf.textContent = kf.toFixed(1);
     const bars = document.getElementById('abar-'+s);
     if(bars){ bars.className='alarm-bar'; if(alarm===3)bars.classList.add('critical'); else if(alarm)bars.classList.add('warn'); }
-    if (!HISTORY[ip]) HISTORY[ip] = { time:[], v:[], k:[], d:[] };
     const t = Date.now()/1000;
     HISTORY[ip].time.push(t);
     HISTORY[ip].v.push([vx, vy, vz]);
     HISTORY[ip].k.push([kx, ky, kz]);
-    HISTORY[ip].d.push([vx*9, vy*9, vz*9]); // 位移近似
-    const cutoff = t - 600;
-    while (HISTORY[ip].time.length > 0 && HISTORY[ip].time[0] < cutoff) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
+    HISTORY[ip].d.push([vx*9, vy*9, vz*9]);
+    // 不再截断历史数据
     if (currentDetailIP === ip) updateDetailValues(ip);
   }, 2000);
   mockTimers.push(timer);
@@ -442,24 +558,57 @@ async function scanNetwork() {
   const btn = document.getElementById('scanBtn');
   btn.disabled = true; btn.textContent = '⏳ 扫描中...';
   document.getElementById('scanStatus').textContent = '扫描中...';
-  const myIP = location.hostname;
-  const parts = myIP.split('.');
-  if (parts.length !== 4) { notify('无法确定网段', true); btn.disabled = false; btn.textContent = '🔍 扫描设备'; return; }
+  let myIP = location.hostname;
+  let parts = myIP.split('.');
+  // 如果 hostname 不是 IP（如 vite-sensor.local 或 file://），提示手动输入
+  if (parts.length !== 4 || !parts.every(p => /^\d{1,3}$/.test(p))) {
+    const manualIP = prompt('无法自动确定网段，请输入传感器 IP 地址\n例如: 192.168.1.100', '192.168.1.100');
+    if (!manualIP || !/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(manualIP)) {
+      notify('已取消扫描', false);
+      btn.disabled = false; btn.textContent = '🔍 扫描设备';
+      return;
+    }
+    myIP = manualIP;
+    parts = manualIP.split('.');
+  }
   const prefix = parts[0]+'.'+parts[1]+'.'+parts[2]+'.';
   let found = 0;
   const promises = [];
+
+  // 方法 1: mDNS 服务发现（快速，仅发现注册了 mDNS 的传感器）
+  try {
+    const mdnsResp = await fetch('/api/mdns-scan', { signal: AbortSignal.timeout(2000) });
+    if (mdnsResp.ok) {
+      const mdnsData = await mdnsResp.json();
+      if (mdnsData.devices) {
+        for (const dev of mdnsData.devices) {
+          if (!DEVICES[dev.ip]) {
+            addDeviceCard(dev.ip, dev.name, dev.addr);
+            DEVICES[dev.ip] = { name: dev.name, addr: dev.addr, ip: dev.ip };
+            startLiveWS(dev.ip, dev.name);
+            found++;
+          }
+        }
+      }
+    }
+  } catch(e) { /* mDNS 不可用，回退到 IP 扫描 */ }
+
+  // 方法 2: IP 段暴力扫描（回退方案）
   for (let i = 1; i <= 254; i++) {
     const ip = prefix + i;
-    if (ip === myIP || DEVICES[ip]) continue; // 跳过已缓存设备
+    if (ip === myIP || DEVICES[ip]) continue;
     promises.push(
       fetch('http://'+ip+'/api/status', { signal: AbortSignal.timeout(300) })
         .then(r => r.json()).then(d => {
-          if (d && d.device_addr !== undefined) {
+          // 校验 device_addr 存在且在合理范围（0-255）
+          if (d && d.device_addr !== undefined && d.device_addr >= 0 && d.device_addr <= 255) {
             const name = '振动传感器-'+String(d.device_addr).padStart(2,'0');
-            addDeviceCard(ip, name, d.device_addr);
-            DEVICES[ip] = { name, addr: d.device_addr, ip };
-            startLiveWS(ip, name);
-            found++;
+            if (!DEVICES[ip]) {
+              addDeviceCard(ip, name, d.device_addr);
+              DEVICES[ip] = { name, addr: d.device_addr, ip };
+              startLiveWS(ip, name);
+              found++;
+            }
           }
         }).catch(()=>{})
     );
@@ -520,7 +669,7 @@ function startLiveWS(ip, name) {
       if (st) { st.textContent = '● 在线'; st.classList.remove('offline'); }
     }
     // 时间注入：同步 ESP32 时钟
-    try { ws.send('TIME:' + Math.floor(Date.now()/1000)); } catch(e) {}
+    try { ws.send(JSON.stringify({epoch_time: Math.floor(Date.now()/1000)})); } catch(e) {}
   };
   ws.onmessage = (e) => {
     if (!(e.data instanceof ArrayBuffer) || e.data.byteLength < 29) return;
@@ -541,8 +690,9 @@ function startLiveWS(ip, name) {
     const t = Date.now()/1000;
     HISTORY[ip].time.push(t); HISTORY[ip].v.push(v); HISTORY[ip].k.push(k);
     HISTORY[ip].d.push([v[0]*9, v[1]*9, v[2]*9]);
-    const cutoff = t - 600;
-    while (HISTORY[ip].time.length > 0 && HISTORY[ip].time[0] < cutoff) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
+    // 只限制最大数据点数，不再按时间截断（保留历史数据）
+    const MAX_POINTS = 5000;
+    while (HISTORY[ip].time.length > MAX_POINTS) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
     if (currentDetailIP === ip) updateDetailValues(ip);
   };
   ws.onclose = () => setTimeout(() => { if(DEVICES[ip]) startLiveWS(ip,name); }, 5000);
@@ -550,12 +700,13 @@ function startLiveWS(ip, name) {
 }
 
 // ============= History API =============
-async function fetchHistory(ip) {
+async function fetchHistory(ip, hours) {
+  hours = hours || 72;
   try {
-    const resp = await fetch('http://'+ip+'/api/history', { signal: AbortSignal.timeout(5000) });
+    const resp = await fetch('http://'+ip+'/api/history?hours='+hours, { signal: AbortSignal.timeout(10000) });
     const text = await resp.text();
     const lines = text.split('\n').filter(l => l.trim());
-    const time=[], v=[], k=[], d=[];
+    const time=[], v=[], k=[], d=[], raw=[];
     for (const line of lines) {
       const c = line.split(',');
       if (c.length < 7) continue;
@@ -565,8 +716,9 @@ async function fetchHistory(ip) {
       if (isNaN(ts)) continue;
       const xv=parseFloat(c[1]), xk=parseFloat(c[2]), yv=parseFloat(c[3]), yk=parseFloat(c[4]), zv=parseFloat(c[5]), zk=parseFloat(c[6]);
       time.push(ts); v.push([xv,yv,zv]); k.push([xk,yk,zk]); d.push([xv*9,yv*9,zv*9]);
+      raw.push({ t:c[0], alarm: parseInt(c[7])||0 });
     }
-    return { time, v, k, d };
+    return { time, v, k, d, raw };
   } catch(e) { return null; }
 }
 
@@ -585,6 +737,9 @@ function openDetail(ip, name) {
   chartInst = new SimpleChart(document.getElementById('chart'));
   // 重置参数按钮报警状态
   document.querySelectorAll('#paramTabs .tab').forEach(t => t.classList.remove('alarm-flash'));
+  // 重置历史信息
+  const histInfoEl = document.getElementById('histInfo');
+  if (histInfoEl) histInfoEl.textContent = '正在加载历史数据...';
   updateDetailValues(ip);
 
   // 非 DEV 模式：建立详情 WS + 拉取历史
@@ -607,8 +762,8 @@ function openDetail(ip, name) {
       document.getElementById('detailConn').textContent = '● 断开';
       document.getElementById('detailConn').className = 'conn-status offline';
     };
-    // 拉取历史数据
-    fetchHistory(ip).then(hist => {
+    // 拉取历史数据（默认 72 小时 = 3 天）
+    fetchHistory(ip, historyHours).then(hist => {
       if (hist && hist.time.length > 0) {
         if (!HISTORY[ip]) HISTORY[ip] = { time:[], v:[], k:[], d:[] };
         // 合并：历史在前，实时在后（去重）
@@ -623,8 +778,12 @@ function openDetail(ip, name) {
           k: [...histFiltered.k, ...HISTORY[ip].k],
           d: [...histFiltered.d, ...HISTORY[ip].d]
         };
-        const cutoff = Date.now()/1000 - 600;
-        while (HISTORY[ip].time.length > 0 && HISTORY[ip].time[0] < cutoff) { HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift(); }
+        // 不再按时间截断历史数据！只限制最大数据点数防内存溢出
+        const MAX_HISTORY_POINTS = 5000;
+        while (HISTORY[ip].time.length > MAX_HISTORY_POINTS) {
+          HISTORY[ip].time.shift(); HISTORY[ip].v.shift(); HISTORY[ip].k.shift(); HISTORY[ip].d.shift();
+        }
+        updateHistoryInfo(ip);
         renderChart();
       }
     });
@@ -632,6 +791,8 @@ function openDetail(ip, name) {
 
   if (detailUpdateTimer) clearInterval(detailUpdateTimer);
   detailUpdateTimer = setInterval(() => updateDetailValues(ip), 2000);
+  // DEV 模式：mockWS 已生成历史数据，直接显示
+  if (DEV && HISTORY[ip]) updateHistoryInfo(ip);
   renderChart();
 }
 
@@ -717,40 +878,67 @@ function drawWaveform(canvas, samples, sampleRate, axisName, ms) {
   const pad = { top: 16, right: 16, bottom: 28, left: 48 };
   const cw = w - pad.left - pad.right, ch = h - pad.top - pad.bottom;
   ctx.clearRect(0, 0, w, h);
+
+  // 减去均值（去除重力分量），让波形以零线为中心
+  let mean = 0;
+  for (const v of samples) mean += v;
+  mean /= samples.length;
+  const centered = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) centered[i] = samples[i] - mean;
+
   let minV = Infinity, maxV = -Infinity;
-  for (const v of samples) { if (v < minV) minV = v; if (v > maxV) maxV = v; }
+  for (const v of centered) { if (v < minV) minV = v; if (v > maxV) maxV = v; }
   if (minV === maxV) { minV -= 1; maxV += 1; }
   const range = maxV - minV; minV -= range * 0.1; maxV += range * 0.1;
-  const n = samples.length, tMax = n / sampleRate;
-  // Grid
+  const n = centered.length, tMax = n / sampleRate;
+  // Grid + Y 轴刻度（带 g 单位）
   ctx.strokeStyle = '#f0f0f0'; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = pad.top + ch * i / 4;
     ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke();
     ctx.fillStyle = '#aaa'; ctx.font = '10px sans-serif'; ctx.textAlign = 'right';
-    ctx.fillText((maxV - (maxV - minV) * i / 4).toFixed(2), pad.left - 6, y + 3);
+    ctx.fillText((maxV - (maxV - minV) * i / 4).toFixed(3) + 'g', pad.left - 4, y + 3);
   }
-  ctx.textAlign = 'center';
+  // X 轴标签 — 智能避让重叠
+  ctx.fillStyle = '#aaa'; ctx.font = '10px sans-serif';
+  const minGap = 44; // 标签间最小像素间距
+  const xLabels = [];
   for (let i = 0; i <= 5; i++) {
-    const t = tMax * i / 5, x = pad.left + (t / tMax) * cw;
-    ctx.fillText((t * 1000).toFixed(0) + 'ms', x, h - 6);
+    const t = tMax * i / 5;
+    const x = pad.left + (t / tMax) * cw;
+    xLabels.push({ t, x, text: (t * 1000).toFixed(0) + 'ms' });
+  }
+  // 总是绘制首尾标签
+  ctx.textAlign = 'left';
+  ctx.fillText(xLabels[0].text, xLabels[0].x, h - 6);
+  ctx.textAlign = 'right';
+  ctx.fillText(xLabels[5].text, xLabels[5].x, h - 6);
+  // 中间标签智能跳过重叠
+  ctx.textAlign = 'center';
+  let lastEnd = xLabels[0].x + ctx.measureText(xLabels[0].text).width;
+  for (let i = 1; i <= 4; i++) {
+    const tw = ctx.measureText(xLabels[i].text).width;
+    if (xLabels[i].x - tw / 2 > lastEnd + 4) {
+      ctx.fillText(xLabels[i].text, xLabels[i].x, h - 6);
+      lastEnd = xLabels[i].x + tw / 2;
+    }
   }
   // Zero line
   const zeroY = pad.top + ch * (maxV / (maxV - minV));
   ctx.strokeStyle = '#ddd'; ctx.setLineDash([4,4]);
   ctx.beginPath(); ctx.moveTo(pad.left, zeroY); ctx.lineTo(w - pad.right, zeroY); ctx.stroke();
   ctx.setLineDash([]);
-  // Waveform
+  // Waveform (centered)
   ctx.beginPath(); ctx.strokeStyle = '#0066cc'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round';
   for (let i = 0; i < n; i++) {
     const x = pad.left + (i / (n - 1)) * cw;
-    const y = pad.top + ch - ((samples[i] - minV) / (maxV - minV)) * ch;
+    const y = pad.top + ch - ((centered[i] - minV) / (maxV - minV)) * ch;
     i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
   }
   ctx.stroke();
   // Label
   ctx.fillStyle = '#999'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(axisName+' 轴加速度 — '+n+'点 / '+sampleRate+'Hz / '+(ms/1000)+'s', pad.left, pad.top - 4);
+  ctx.fillText(axisName+' 轴加速度 (g) — '+n+'点 / '+sampleRate+'Hz / '+(ms/1000)+'s', pad.left, pad.top - 4);
 }
 
 function closeDetail() {
@@ -779,6 +967,67 @@ function setParam(p, el) {
   renderChart();
 }
 
+function setHistoryRange(hours, el) {
+  historyHours = hours;
+  // 更新按钮状态
+  const parent = el.parentElement;
+  parent.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  el.classList.add('active');
+  // 重新拉取历史数据
+  if (!currentDetailIP) return;
+  const ip = currentDetailIP;
+  const infoEl = document.getElementById('histInfo');
+  if (infoEl) infoEl.textContent = '正在加载历史数据...';
+  fetchHistory(ip, hours).then(hist => {
+    if (hist && hist.time.length > 0) {
+      // 直接替换历史数据，实时数据保留
+      const liveTime = HISTORY[ip] ? HISTORY[ip].time.filter(t => t > Date.now()/1000 - 3600) : [];
+      const liveIdx = [];
+      if (HISTORY[ip]) {
+        for (const t of liveTime) {
+          const idx = HISTORY[ip].time.indexOf(t);
+          if (idx >= 0) liveIdx.push(idx);
+        }
+      }
+      const merged = { time: [...hist.time], v: [...hist.v], k: [...hist.k], d: [...hist.d] };
+      for (const idx of liveIdx) {
+        merged.time.push(HISTORY[ip].time[idx]);
+        merged.v.push(HISTORY[ip].v[idx]);
+        merged.k.push(HISTORY[ip].k[idx]);
+        merged.d.push(HISTORY[ip].d[idx]);
+      }
+      // 去重排序
+      const seen = new Set();
+      const sorted = { time:[], v:[], k:[], d:[] };
+      const indices = merged.time.map((t,i) => i).sort((a,b) => merged.time[a] - merged.time[b]);
+      for (const i of indices) {
+        const key = Math.round(merged.time[i]);
+        if (!seen.has(key)) { seen.add(key); sorted.time.push(merged.time[i]); sorted.v.push(merged.v[i]); sorted.k.push(merged.k[i]); sorted.d.push(merged.d[i]); }
+      }
+      HISTORY[ip] = sorted;
+      updateHistoryInfo(ip);
+      renderChart();
+    } else {
+      if (infoEl) infoEl.textContent = '未找到历史数据';
+      renderChart();
+    }
+  });
+}
+
+function updateHistoryInfo(ip) {
+  const infoEl = document.getElementById('histInfo');
+  if (!infoEl || !HISTORY[ip] || HISTORY[ip].time.length < 2) {
+    if (infoEl) infoEl.textContent = '';
+    return;
+  }
+  const data = HISTORY[ip];
+  const first = new Date(data.time[0] * 1000);
+  const last = new Date(data.time[data.time.length - 1] * 1000);
+  const spanHours = ((data.time[data.time.length - 1] - data.time[0]) / 3600).toFixed(1);
+  const fmt = (d) => (d.getMonth()+1)+'/'+d.getDate()+' '+d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');
+  infoEl.textContent = '历史数据: '+fmt(first)+' ~ '+fmt(last)+' ('+spanHours+'h, '+data.time.length+' 条)';
+}
+
 function renderChart() {
   const ip = currentDetailIP;
   const chartEl = document.getElementById('chart');
@@ -793,25 +1042,37 @@ function renderChart() {
   const paramMap = { velocity:'速度有效值 (mm/s)', kurtosis:'峭度', displacement:'位移峰峰值 (μm)', accel:'加速度峰值 (g)', crest:'波峰系数' };
   const paramLabel = paramMap[selectedParam] || paramMap.velocity;
   document.getElementById('chartLabel').textContent = axisLabels[selectedAxis]+' — '+paramLabel;
+
+  // 按时间范围过滤数据
+  const now = Date.now() / 1000;
+  const rangeCutoff = now - historyHours * 3600;
+  let startIdx = 0;
+  for (let i = 0; i < data.time.length; i++) {
+    if (data.time[i] >= rangeCutoff) { startIdx = i; break; }
+  }
+  const filteredTime = data.time.slice(startIdx);
+  const filteredV = data.v.slice(startIdx);
+  const filteredK = data.k.slice(startIdx);
+
   // 根据参数类型计算序列
   let series;
   if (selectedParam === 'velocity') {
-    series = data.v.map(p => p[selectedAxis]);
+    series = filteredV.map(p => p[selectedAxis]);
   } else if (selectedParam === 'kurtosis') {
-    series = data.k.map(p => p[selectedAxis]);
+    series = filteredK.map(p => p[selectedAxis]);
   } else if (selectedParam === 'displacement') {
-    series = data.v.map(p => p[selectedAxis] * 9.0);
+    series = filteredV.map(p => p[selectedAxis] * 9.0);
   } else if (selectedParam === 'accel') {
-    series = data.v.map(p => p[selectedAxis] * 0.0226);
+    series = filteredV.map(p => p[selectedAxis] * 0.0226);
   } else if (selectedParam === 'crest') {
-    series = data.k.map(p => Math.max(1.414, 1.5 + (p[selectedAxis] - 3) * 0.15));
+    series = filteredK.map(p => Math.max(1.414, 1.5 + (p[selectedAxis] - 3) * 0.15));
   } else {
-    series = data.v.map(p => p[selectedAxis]);
+    series = filteredV.map(p => p[selectedAxis]);
   }
   if (!series || !series.length) { chartEl.innerHTML = '<div class="chart-empty"><div class="icon">📈</div><div>暂无数据</div></div>'; return; }
   const colors = ['#e74c3c', '#f39c12', '#3498db'];
   if (!chartInst) chartInst = new SimpleChart(chartEl);
-  chartInst.setData(data.time, series, paramLabel, colors[selectedAxis]);
+  chartInst.setData(filteredTime, series, paramLabel, colors[selectedAxis]);
 }
 
 // ============= Threshold Alarm =============
@@ -840,26 +1101,75 @@ function closeControlPanel() {
   document.getElementById('ctrlPanel').classList.remove('open');
   document.getElementById('ctrlOverlay').classList.remove('show');
 }
+function downloadHistory() {
+  const ip = currentDetailIP || location.hostname;
+  if (!ip) { notify('请先打开设备详情页', true); return; }
+  notify('正在下载历史数据...', false);
+  fetch('http://'+ip+'/api/history?hours=168', { signal: AbortSignal.timeout(15000) })
+    .then(r => r.text())
+    .then(csv => {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const now = new Date();
+      const dateStr = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+      a.download = 'vibration_history_'+ip+'_'+dateStr+'.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      notify('下载完成', false);
+    })
+    .catch(e => notify('下载失败: '+e.message, true));
+}
+function changePassword() {
+  const oldPwd = document.getElementById('oldPwd').value;
+  const newPwd = document.getElementById('newPwd').value;
+  if (!/^\d{6}$/.test(oldPwd) || !/^\d{6}$/.test(newPwd)) {
+    notify('密码必须为6位数字', true); return;
+  }
+  if (oldPwd === newPwd) { notify('新旧密码相同', true); return; }
+  const ip = currentDetailIP || location.hostname;
+  fetch('http://'+ip+'/api/config', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({old_password: parseInt(oldPwd), new_password: parseInt(newPwd)})
+  }).then(r => r.json()).then(d => {
+    if (d.status === 'ok') { notify('密码修改成功', false); document.getElementById('oldPwd').value=''; document.getElementById('newPwd').value=''; }
+    else notify('修改失败: '+(d.error||'未知错误'), true);
+  }).catch(e => notify('修改失败: '+e.message, true));
+}
 function sendThresholds() {
   const vel = parseFloat(document.getElementById('cfgVelThr').value);
   const kurt = parseFloat(document.getElementById('cfgKurtThr').value);
   const pwd = document.getElementById('cfgPwd').value;
+  const odr = document.getElementById('cfgSampleRate').value;
+  const dur = parseInt(document.getElementById('cfgDuration').value);
+  const interval = parseInt(document.getElementById('cfgInterval').value);
   if (isNaN(vel) || isNaN(kurt)) { notify('请输入有效数值', true); return; }
-  if (!/^\d{4}$/.test(pwd)) { notify('密码必须为4位数字', true); return; }
-  if (DEV) { velThreshold = vel; kurtThreshold = kurt; notify('开发模式：阈值已本地更新 (速度>'+vel+' 峭度>'+kurt+')', false); closeControlPanel(); return; }
-  if (!detailWS || detailWS.readyState !== WebSocket.OPEN) { notify('请先打开设备详情页', true); return; }
-  // 构建 17 字节控制包：magic(4) + cmd(1) + velThr(4) + kurtThr(4) + pwd(4)
-  const buf = new ArrayBuffer(17);
-  const dv = new DataView(buf);
-  dv.setUint32(0, 0x4DA54955, true);
-  dv.setUint8(4, 0x02);
-  dv.setFloat32(5, vel, true);
-  dv.setFloat32(9, kurt, true);
-  for (let i = 0; i < 4; i++) dv.setUint8(13 + i, pwd.charCodeAt(i));
-  detailWS.send(buf);
-  velThreshold = vel; kurtThreshold = kurt;
-  notify('配置已下发 (速度阈值>'+vel+' 峭度阈值>'+kurt+')', false);
-  closeControlPanel();
+  if (!/^\d{6}$/.test(pwd)) { notify('密码必须为6位数字', true); return; }
+  if (DEV) { velThreshold = vel; kurtThreshold = kurt; notify('开发模式：阈值已本地更新', false); closeControlPanel(); return; }
+  const ip = currentDetailIP;
+  if (!ip) { notify('请先打开设备详情页', true); return; }
+  // 通过 HTTP POST /api/config 下发所有配置
+  const cfg = {
+    velocity_threshold: vel,
+    kurtosis_threshold: kurt,
+    accel_odr: parseInt(odr),
+    gyro_odr: parseInt(odr),
+    sample_duration_sec: dur,
+    sample_interval_min: interval
+  };
+  fetch('http://'+ip+'/api/config', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(cfg)
+  }).then(r => r.json()).then(d => {
+    velThreshold = vel; kurtThreshold = kurt;
+    notify('配置已下发 (速率'+odr+' 时长'+dur+'s 间隔'+interval+'min)', false);
+    closeControlPanel();
+  }).catch(e => notify('下发失败: '+e.message, true));
 }
 
 // ============= Utils =============

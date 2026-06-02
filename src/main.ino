@@ -1,8 +1,8 @@
 /**
  * @file main.ino
- * @brief ESP32-S3 vibration monitoring edge node v3.0
- *        FIFO + FreeRTOS dual-task architecture
- *        参照 IIS3DWB 驱动架构设计
+ * @brief ESP32-S3 vibration monitoring edge node v4.0
+ *        周期采样模式：每分钟采集 1 秒，其余时间传感器休眠
+ *        FIFO + FreeRTOS 双任务架构
  */
 
 #include <Arduino.h>
@@ -10,6 +10,7 @@
 #include <esp_wifi.h>
 #include <esp_sleep.h>
 #include <esp_task_wdt.h>
+#include <esp_ota_ops.h>
 #include "config_manager.h"
 #include "sensor_driver.h"
 #include "storage_manager.h"
@@ -18,24 +19,46 @@
 #include "dsp_engine.h"
 
 // =====================================================
-// 采样参数
+// 运行时采样参数（从 g_config 动态计算）
 // =====================================================
-#define SAMPLE_RATE          800
-#define SAMPLE_DURATION_SEC  1
-#define REPORT_INTERVAL_SEC  60
-#define SAMPLE_BUFFER_SIZE   (SAMPLE_RATE * SAMPLE_DURATION_SEC)
+static uint32_t g_sample_rate = 800;           // 当前采样率 (Hz)
+static uint32_t g_sample_buffer_size = 800;    // 每帧样本数 = rate × duration
+
+// ODR 寄存器值 → 实际 Hz 映射
+static uint32_t odr_to_hz(uint8_t odr) {
+    switch (odr) {
+        case 0x05: return 1600;
+        case 0x06: return 800;
+        case 0x07: return 400;
+        case 0x08: return 200;
+        case 0x09: return 100;
+        case 0x0A: return 50;
+        case 0x0B: return 25;
+        case 0x0C: return 12;
+        default:   return 800;
+    }
+}
+
+// 更新运行时采样参数
+static void update_sample_params(void) {
+    g_sample_rate = odr_to_hz(g_config.accel_odr);
+    g_sample_buffer_size = g_sample_rate * g_config.sample_duration_sec;
+    // 限制最大缓冲区（ESP32 SRAM 有限，float × 3 轴 × 样本数）
+    if (g_sample_buffer_size > 16000) g_sample_buffer_size = 16000;
+    Serial.printf("[MAIN] 采样参数: %lu Hz × %lu sec = %lu samples\n",
+                  g_sample_rate, g_config.sample_duration_sec, g_sample_buffer_size);
+}
 
 // =====================================================
 // FreeRTOS 任务间通信
-// 参照 IIS3DWB 的 DataMsg + xDataQueue 模式
 // =====================================================
 struct DataMsg {
-    int16_t *buf;      // 指向数据缓冲区
-    uint16_t samples;  // 样本数 (每样本3个int16: X,Y,Z)
+    int16_t *buf;
+    uint16_t samples;
 };
 
-// 双缓冲区 (参照 IIS3DWB 的 raw_data_buf_a/b)
-static int16_t raw_buf_a[FIFO_WATERMARK_SAMPLES * 3];  // 128 samples × 3 axes
+// 双缓冲区
+static int16_t raw_buf_a[FIFO_WATERMARK_SAMPLES * 3];
 static int16_t raw_buf_b[FIFO_WATERMARK_SAMPLES * 3];
 static volatile int16_t *write_buf = raw_buf_a;
 static volatile int16_t *read_buf  = raw_buf_b;
@@ -51,11 +74,15 @@ static volatile uint32_t fifo_drain_count = 0;
 static volatile uint32_t total_samples = 0;
 
 // =====================================================
+// 周期采样控制
+// =====================================================
+volatile bool g_sampling_active = false;  // sampler_task 采样开关
+
+// =====================================================
 // INT1 中断服务程序 — FIFO 水位达到阈值时触发
-// 参照 IIS3DWB 的 onSensorInterrupt:
-//   vTaskNotifyGiveFromISR 唤醒 sampler_task
 // =====================================================
 void IRAM_ATTR on_fifo_wtm_interrupt() {
+    if (!g_sampling_active) return;  // 非采样窗口忽略中断
     BaseType_t high_task_awoken = pdFALSE;
     vTaskNotifyGiveFromISR(sampler_task_handle, &high_task_awoken);
     if (high_task_awoken == pdTRUE) {
@@ -65,44 +92,32 @@ void IRAM_ATTR on_fifo_wtm_interrupt() {
 
 // =====================================================
 // sampler_task (Core 1) — FIFO 采样任务
-// 参照 IIS3DWB 的 sampler_task:
-//   等待 FIFO WTM 中断 → burst 读取 → 交换缓冲区 → 入队列
+// 仅在 g_sampling_active=true 时工作
 // =====================================================
 void sampler_task(void *pvParameters) {
-    uint32_t interrupt_count = 0;
-    uint32_t poll_count = 0;
     uint32_t last_report = millis();
+    // 不注册 WDT — web_task 已有采样超时保护
 
-    // 清空 FIFO 残留数据 (参照 IIS3DWB: Bypass→Stream)
-    sensor_write_reg(ICM42607_REG_FIFO_CONFIG1,
-                     FIFO_CONFIG1_STREAM | FIFO_CONFIG1_BYPASS);
-    delayMicroseconds(100);
-    sensor_write_reg(ICM42607_REG_FIFO_CONFIG1,
-                     FIFO_CONFIG1_STREAM | FIFO_CONFIG1_NORMAL);
-    delay(1);
-
-    Serial.println("[SAMPLER] FIFO cleared, task started on Core 1");
+    Serial.println("[SAMPLER] Task started on Core 1 (periodic mode)");
 
     while (1) {
-        // 等待 FIFO 水位中断通知，超时 200ms 后轮询
-        // FIFO 128 样本 @ 800Hz = 160ms，超时略大于此值让中断优先触发
-        bool from_interrupt = (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200)) == pdTRUE);
-        if (from_interrupt) {
-            interrupt_count++;
-        } else {
-            poll_count++;
+        // 等待采样窗口开启
+        if (!g_sampling_active) {
+            vTaskDelay(pdMS_TO_TICKS(1000));  // 空闲时休眠 1 秒，避免 WDT
+            continue;
         }
 
-        // 使用水位标志判断 FIFO 是否有足够数据 (参照 IIS3DWB)
-        // IIS3DWB: 检查 FIFO_STATUS2 bit7 (fifo_wtm_ia)
-        // ICM-42607: 检查 INT_STATUS (0x3A) bit2 (FIFO_THS_INT)
-        // 水位触发方式保证每次读 128 帧批处理，避免频繁小包
-        while (1) {
-            // 方式1: 检查水位标志 (INT_STATUS bit2)
+        // 等待 FIFO 水位中断通知，超时 200ms 后轮询
+        bool from_interrupt = (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200)) == pdTRUE);
+
+        // 采样窗口可能在等待期间关闭
+        if (!g_sampling_active) continue;
+
+        // 读取 FIFO 中所有可用数据
+        while (g_sampling_active) {
             uint8_t int_status = sensor_read_reg(ICM42607_REG_INT_STATUS);
             bool wtm_flag = (int_status & INT_STATUS_FIFO_THS) != 0;
 
-            // 方式2: 如果标志不可用，回退到 FIFO 计数检查
             if (!wtm_flag) {
                 uint16_t available = sensor_fifo_level();
                 if (available < FIFO_WATERMARK_SAMPLES) break;
@@ -110,38 +125,31 @@ void sampler_task(void *pvParameters) {
 
             fifo_drain_count++;
 
-            // Burst read from FIFO
             uint16_t read_samples = sensor_fifo_burst_read(
                 (int16_t *)write_buf, FIFO_WATERMARK_SAMPLES);
 
             if (read_samples == 0) break;
             total_samples += read_samples;
 
-            // 构建消息
             DataMsg msg;
             msg.buf = (int16_t *)write_buf;
             msg.samples = read_samples;
 
-            // 交换写缓冲区 (参照 IIS3DWB 的缓冲区交换)
             volatile int16_t *tmp = read_buf;
             read_buf = write_buf;
             write_buf = tmp;
 
-            // 发送到队列
             if (xQueueSend(xDataQueue, &msg, pdMS_TO_TICKS(5)) != pdPASS) {
                 // 队列满，丢弃
             }
             taskYIELD();
         }
 
-        // 定期打印状态 (参照 IIS3DWB 的 10 秒报告)
-        if (millis() - last_report >= 5000) {
+        // 定期打印状态
+        if (millis() - last_report >= 10000) {
             last_report = millis();
-            uint32_t total = interrupt_count + poll_count;
-            float irq_pct = (total > 0) ? (100.0f * interrupt_count / total) : 0;
-            Serial.printf("[SAMPLER] %lus | IRQ:%lu(%.1f%%) | poll:%lu | drain:%lu | total_samp:%lu | FIFO:%d\n",
-                          millis() / 1000, interrupt_count, irq_pct,
-                          poll_count, fifo_drain_count, total_samples,
+            Serial.printf("[SAMPLER] active=%d | drain:%lu | total_samp:%lu | FIFO:%d\n",
+                          g_sampling_active, fifo_drain_count, total_samples,
                           sensor_fifo_level());
             Serial.flush();
         }
@@ -149,47 +157,145 @@ void sampler_task(void *pvParameters) {
 }
 
 // =====================================================
-// web_task (Core 0) — 网络 + DSP 任务
-// 参照 IIS3DWB 的 network_task:
-//   xQueueReceive → 处理数据 → 网络发送
+// web_task (Core 0) — 网络 + DSP + 周期调度
 // =====================================================
 void web_task(void *pvParameters) {
-    // DSP 特征值缓冲区
-    static float accel_x[SAMPLE_BUFFER_SIZE];
-    static float accel_y[SAMPLE_BUFFER_SIZE];
-    static float accel_z[SAMPLE_BUFFER_SIZE];
+    esp_task_wdt_add(NULL);  // 注册到 WDT
+
+    // DSP 特征值缓冲区（动态大小，最大 16000）
+    static float *accel_x = NULL;
+    static float *accel_y = NULL;
+    static float *accel_z = NULL;
+    static uint32_t alloc_size = 0;
+
+    // 分配 DSP 缓冲区
+    alloc_size = g_sample_buffer_size;
+    accel_x = (float *)malloc(alloc_size * sizeof(float));
+    accel_y = (float *)malloc(alloc_size * sizeof(float));
+    accel_z = (float *)malloc(alloc_size * sizeof(float));
+    if (!accel_x || !accel_y || !accel_z) {
+        Serial.println("[WEB] DSP 缓冲区分配失败!");
+        vTaskDelete(NULL);
+        return;
+    }
+
     static size_t sample_index = 0;
+    unsigned long last_sample_ms = 0;        // 上次采样开始时间
+    unsigned long last_interval_ms = millis(); // 上次采样间隔计时
+    bool sampling_done_this_cycle = false;    // 本周期是否已完成采样
 
-    unsigned long last_report_ms = millis();
-
-    Serial.println("[WEB] Web task started on Core 0");
+    Serial.println("[WEB] Web task started on Core 0 (periodic scheduler)");
 
     while (1) {
+        // ========================================
+        // 周期调度：按 sample_interval_min 触发采样
+        // ========================================
+        unsigned long now = millis();
+        unsigned long interval_ms = (unsigned long)g_config.sample_interval_min * 60UL * 1000UL;
+
+        // 间隔时间到达，重置周期标志
+        if (!g_sampling_active && sampling_done_this_cycle &&
+            (now - last_interval_ms >= interval_ms)) {
+            sampling_done_this_cycle = false;
+            Serial.println("[WEB] 采样间隔到达，准备下一次采样");
+        }
+
+        // 检查是否到达采样时间
+        if (!g_sampling_active && !sampling_done_this_cycle &&
+            (now - last_interval_ms >= interval_ms)) {
+            // 启动采样窗口
+            Serial.printf("[WEB] === 采样窗口开启 (间隔 %d min) ===\n", g_config.sample_interval_min);
+            update_sample_params();
+
+            // 如果缓冲区大小变化，重新分配
+            if (g_sample_buffer_size != alloc_size) {
+                alloc_size = g_sample_buffer_size;
+                accel_x = (float *)realloc(accel_x, alloc_size * sizeof(float));
+                accel_y = (float *)realloc(accel_y, alloc_size * sizeof(float));
+                accel_z = (float *)realloc(accel_z, alloc_size * sizeof(float));
+            }
+
+            sample_index = 0;
+            sampling_done_this_cycle = false;
+
+            // 唤醒传感器
+            sensor_wakeup();
+            delay(10);  // 等待传感器稳定
+
+            // 清空 FIFO
+            sensor_write_reg(ICM42607_REG_FIFO_CONFIG1,
+                             FIFO_CONFIG1_STREAM | FIFO_CONFIG1_BYPASS);
+            delayMicroseconds(100);
+            sensor_write_reg(ICM42607_REG_FIFO_CONFIG1,
+                             FIFO_CONFIG1_STREAM | FIFO_CONFIG1_NORMAL);
+            delay(1);
+
+            // 清空队列中残留数据
+            DataMsg dummy;
+            while (xQueueReceive(xDataQueue, &dummy, 0) == pdTRUE) {}
+
+            // 开启采样
+            g_sampling_active = true;
+            last_sample_ms = millis();
+        }
+
+        // 采样超时保护（防止传感器故障导致永久采样）+ 自动重试
+        if (g_sampling_active && (millis() - last_sample_ms > g_config.sample_duration_sec * 2000UL)) {
+            static uint8_t sensor_fail_count = 0;
+            sensor_fail_count++;
+            Serial.printf("[WEB] 采样超时，强制关闭 (连续失败 %d 次)\n", sensor_fail_count);
+            g_sampling_active = false;
+            sensor_enter_low_power();
+            sampling_done_this_cycle = true;
+            last_interval_ms = millis();
+
+            // 连续失败 3 次：重置传感器硬件
+            if (sensor_fail_count >= 3) {
+                Serial.println("[WEB] 传感器连续故障，执行硬件重置...");
+                sensor_fail_count = 0;
+                // 重新初始化传感器
+                sensor_init();
+                sensor_init_fifo(FIFO_WATERMARK_SAMPLES);
+                sensor_enter_low_power();
+                Serial.println("[WEB] 传感器重置完成");
+            }
+        }
+
+        // ========================================
+        // 处理采样数据
+        // ========================================
         DataMsg msg;
-        if (xQueueReceive(xDataQueue, &msg, pdMS_TO_TICKS(100)) == pdTRUE) {
-            // 将 int16_t 原始数据转为 float (g)
+        if (xQueueReceive(xDataQueue, &msg, pdMS_TO_TICKS(50)) == pdTRUE) {
             float sens = sensor_get_accel_sensitivity(g_config.accel_fs);
-            for (uint16_t i = 0; i < msg.samples && sample_index < SAMPLE_BUFFER_SIZE; i++) {
+            for (uint16_t i = 0; i < msg.samples && sample_index < g_sample_buffer_size; i++) {
                 accel_x[sample_index] = msg.buf[i * 3 + 0] / sens;
                 accel_y[sample_index] = msg.buf[i * 3 + 1] / sens;
                 accel_z[sample_index] = msg.buf[i * 3 + 2] / sens;
                 sample_index++;
             }
 
-            // 采满一帧后计算 DSP 特征
-            if (sample_index >= SAMPLE_BUFFER_SIZE) {
+            // 采满一帧
+            if (sample_index >= g_sample_buffer_size) {
+                // 关闭采样，传感器进入低功耗
+                g_sampling_active = false;
+                sensor_enter_low_power();
+                sampling_done_this_cycle = true;
+                last_interval_ms = millis();
                 sample_index = 0;
+
+                Serial.printf("[WEB] 采样完成，%lu samples，开始 DSP 计算\n", g_sample_buffer_size);
+                Serial.printf("[WEB] 下次采样将在 %d 分钟后\n", g_config.sample_interval_min);
 
                 float vx, vy, vz, kx, ky, kz;
                 dsp_compute_features(accel_x, accel_y, accel_z,
-                                   SAMPLE_BUFFER_SIZE, SAMPLE_RATE,
+                                   g_sample_buffer_size, g_sample_rate,
                                    &vx, &vy, &vz, &kx, &ky, &kz);
 
                 uint8_t alarm = dsp_evaluate_alarm(vx, vy, vz, kx, ky, kz,
                                                  g_config.velocity_threshold,
                                                  g_config.kurtosis_threshold);
 
-                // WebSocket 广播
+                // WebSocket 广播特征值
                 FeatureReportPacket report;
                 report.header = MAGIC_UPLINK;
                 report.cmd = CMD_FEATURE_REPORT;
@@ -204,23 +310,27 @@ void web_task(void *pvParameters) {
                 report.z_kurtosis = kz;
                 websocket_broadcast_feature(&report);
 
-                // 每分钟写 CSV
-                unsigned long now = millis();
-                if (now - last_report_ms >= (REPORT_INTERVAL_SEC * 1000)) {
-                    last_report_ms = now;
+                // 写 CSV 历史记录
+                CSVDataRow row;
+                storage_get_timestamp(row.timestamp);
+                row.x_velocity = vx;
+                row.x_kurtosis = kx;
+                row.y_velocity = vy;
+                row.y_kurtosis = ky;
+                row.z_velocity = vz;
+                row.z_kurtosis = kz;
+                row.alarm_status = alarm;
+                storage_write_csv_row(&row);
 
-                    CSVDataRow row;
-                    storage_get_timestamp(row.timestamp);
-                    row.x_velocity = vx;
-                    row.x_kurtosis = kx;
-                    row.y_velocity = vy;
-                    row.y_kurtosis = ky;
-                    row.z_velocity = vz;
-                    row.z_kurtosis = kz;
-                    row.alarm_status = alarm;
-                    storage_write_csv_row(&row);
-                }
+                Serial.printf("[WEB] 特征值广播+CSV: Vx=%.2f Vy=%.2f Vz=%.2f | Kx=%.1f Ky=%.1f Kz=%.1f | alarm=%d\n",
+                              vx, vy, vz, kx, ky, kz, alarm);
             }
+        }
+
+        // 采样窗口关闭后清理队列
+        if (!g_sampling_active && sampling_done_this_cycle) {
+            DataMsg leftover;
+            while (xQueueReceive(xDataQueue, &leftover, 0) == pdTRUE) {}
         }
 
         // WiFi 重连
@@ -234,16 +344,20 @@ void web_task(void *pvParameters) {
 
         // 定期心跳
         static unsigned long last_heartbeat = 0;
-        if (millis() - last_heartbeat > 5000) {
+        if (millis() - last_heartbeat > 30000) {
             last_heartbeat = millis();
-            float ax, ay, az;
-            sensor_read_accel(&ax, &ay, &az);
             String ip = wifi_get_ip();
             const char *wifi_mode = (WiFi.getMode() == WIFI_STA) ? "STA" : "AP";
             int rssi = (WiFi.getMode() == WIFI_STA) ? WiFi.RSSI() : 0;
-            Serial.printf("[WEB] samples=%d | total=%lu | WiFi=%s IP=%s RSSI=%d | Accel: X=%.3f Y=%.3f Z=%.3f | heap=%u\n",
-                          sample_index, total_samples, wifi_mode, ip.c_str(), rssi,
-                          ax, ay, az, ESP.getFreeHeap());
+            unsigned long next_sample_sec = 0;
+            if (!g_sampling_active) {
+                unsigned long elapsed = millis() - last_interval_ms;
+                unsigned long interval = (unsigned long)g_config.sample_interval_min * 60000UL;
+                next_sample_sec = (elapsed < interval) ? (interval - elapsed) / 1000 : 0;
+            }
+            Serial.printf("[WEB] active=%d next=%lus | WiFi=%s IP=%s RSSI=%d | heap=%u\n",
+                          g_sampling_active, next_sample_sec,
+                          wifi_mode, ip.c_str(), rssi, ESP.getFreeHeap());
         }
 
         esp_task_wdt_reset();
@@ -252,19 +366,44 @@ void web_task(void *pvParameters) {
 }
 
 // =====================================================
-// setup — 初始化所有模块，创建 FreeRTOS 任务
+// setup
 // =====================================================
 void setup() {
     Serial.begin(115200);
     delay(1000);
-    Serial.println("\n=== ESP32-S3 Vibration Monitor v3.0 ===");
-    Serial.println("=== FIFO + FreeRTOS Dual-Task ===");
+    Serial.println("\n=== ESP32-S3 Vibration Monitor v1.0 ===");
+    Serial.println("=== Periodic Sampling Mode ===");
 
-    esp_task_wdt_deinit();
+    // OTA 启动验证：标记当前固件为有效（防止回滚死循环）
+    esp_ota_mark_app_valid_cancel_rollback();
+    Serial.printf("[OTA] 当前分区已标记为有效\n");
+
+    // 初始化 Task WDT（超时 30 秒，触发 panic 重启）
+    esp_task_wdt_init(30, true);
 
     // Step 1: Config
     Serial.println("[1] config_init...");
     config_init();
+
+    // 恢复出厂：启动时按住 BOOT 按钮（GPIO0）3 秒
+    pinMode(0, INPUT_PULLUP);
+    if (digitalRead(0) == LOW) {
+        unsigned long press_start = millis();
+        Serial.println("[RESET] 检测到 BOOT 按钮按下，等待 3 秒确认...");
+        while (digitalRead(0) == LOW && (millis() - press_start) < 3000) {
+            delay(100);
+        }
+        if (millis() - press_start >= 3000) {
+            Serial.println("[RESET] 恢复出厂设置！");
+            config_reset();
+            Serial.println("[RESET] 已恢复默认配置（密码: 123456），重启中...");
+            delay(500);
+            ESP.restart();
+        } else {
+            Serial.println("[RESET] 按钮释放，跳过恢复");
+        }
+    }
+    update_sample_params();
     Serial.println("[1] DONE");
 
     // Step 2: Storage
@@ -293,6 +432,10 @@ void setup() {
         Serial.println("[4] DONE");
     }
 
+    // 立即进入低功耗（等待第一个采样周期）
+    sensor_enter_low_power();
+    Serial.println("[4] Sensor entered low power mode");
+
     // Step 5: Network
     Serial.println("[5] network_init...");
     bool is_sta_mode = network_init();
@@ -313,48 +456,25 @@ void setup() {
     Serial.println("[8] Creating FreeRTOS tasks...");
     xDataQueue = xQueueCreate(5, sizeof(DataMsg));
 
-    // INT1 引脚配置 — FIFO 水位中断
     pinMode(PIN_INT1, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(PIN_INT1), on_fifo_wtm_interrupt, RISING);
 
-    // 创建任务 (参照 IIS3DWB 的 xTaskCreatePinnedToCore)
-    xTaskCreatePinnedToCore(
-        sampler_task,        // 任务函数
-        "sampler_task",      // 名称
-        4096,                // 栈大小
-        NULL,                // 参数
-        15,                  // 优先级 (高，参照 IIS3DWB)
-        &sampler_task_handle,// 句柄
-        1                    // Core 1
-    );
-
-    xTaskCreatePinnedToCore(
-        web_task,            // 任务函数
-        "web_task",          // 名称
-        8192,                // 栈大小 (Web + DSP 需要更多)
-        NULL,                // 参数
-        10,                  // 优先级 (低于采样)
-        &web_task_handle,    // 句柄
-        0                    // Core 0
-    );
+    xTaskCreatePinnedToCore(sampler_task, "sampler_task", 4096, NULL, 15,
+                            &sampler_task_handle, 1);
+    xTaskCreatePinnedToCore(web_task, "web_task", 8192, NULL, 10,
+                            &web_task_handle, 0);
 
     Serial.println("[8] Tasks created");
 
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // 轻度休眠，保持连接稳定
 
-    Serial.println("=== System Ready ===");
+    Serial.println("=== System Ready (Periodic Mode) ===");
     Serial.printf("IP: %s\n", wifi_get_ip().c_str());
-    Serial.printf("FIFO watermark: %d samples (%d bytes)\n",
-                  FIFO_WATERMARK_SAMPLES, FIFO_WATERMARK_BYTES);
+    Serial.printf("采样: %lu Hz × %d sec, 间隔 %d min\n",
+                  g_sample_rate, g_config.sample_duration_sec, g_config.sample_interval_min);
     Serial.flush();
 }
 
-// =====================================================
-// loop — 空闲即可，所有工作由 FreeRTOS 任务完成
-// 参照 IIS3DWB: loop() 只处理定时唤醒和深度睡眠
-// =====================================================
 void loop() {
-    // FreeRTOS 任务已接管所有工作
-    // loop() 保持空闲，让出 CPU 给 FreeRTOS 调度器
     vTaskDelay(pdMS_TO_TICKS(1000));
 }

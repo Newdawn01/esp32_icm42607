@@ -23,7 +23,7 @@
 #define MDNS_SERVICE_PORT   80
 
 // AP 模式配置
-#define AP_SSID             "VIBE_SENSOR_AP"
+#define AP_SSID             "VIBE_00"     // 默认，实际使用 enter_ap_mode 中的动态名称
 #define AP_PASSWORD         ""
 #define AP_IP               "192.168.4.1"
 #define AP_GATEWAY          "192.168.4.1"

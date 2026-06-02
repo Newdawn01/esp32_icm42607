@@ -208,3 +208,57 @@ void storage_list_files(void (*callback)(const char *filename)) {
         file = root.openNextFile();
     }
 }
+
+void storage_stream_history(Print *out, int max_days, int hours) {
+    // 收集所有 CSV 文件名并排序
+    std::vector<String> files;
+    File root = LittleFS.open(DATA_DIR, "r");
+    if (!root || !root.isDirectory()) {
+        return;
+    }
+
+    File file = root.openNextFile();
+    while (file) {
+        if (!file.isDirectory() && String(file.name()).endsWith(".csv")) {
+            // 提取文件名中的日期部分（去掉路径前缀）
+            String name = String(file.name());
+            // 文件名格式: /data/YYYYMMDD.csv 或 data/YYYYMMDD.csv
+            int slashIdx = name.lastIndexOf('/');
+            String datePart = (slashIdx >= 0) ? name.substring(slashIdx + 1) : name;
+            datePart.replace(".csv", "");
+            files.push_back(datePart);
+        }
+        file = root.openNextFile();
+    }
+
+    // 按日期降序排列（最新的在前）
+    std::sort(files.begin(), files.end(), std::greater<String>());
+
+    // 只读取最近 max_days 天的文件
+    int daysRead = 0;
+    for (const String &dateStr : files) {
+        if (daysRead >= max_days) break;
+
+        char filepath[32];
+        snprintf(filepath, sizeof(filepath), CSV_FILE_FORMAT, dateStr.c_str());
+
+        File csvFile = LittleFS.open(filepath, "r");
+        if (!csvFile) continue;
+
+        // 跳过 CSV 头行
+        if (csvFile.available()) {
+            csvFile.readStringUntil('\n');
+        }
+
+        // 流式输出每一行
+        while (csvFile.available()) {
+            String line = csvFile.readStringUntil('\n');
+            if (line.length() > 0) {
+                out->print(line);
+                out->print('\n');
+            }
+        }
+        csvFile.close();
+        daysRead++;
+    }
+}

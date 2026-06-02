@@ -23,7 +23,7 @@ static void init_default_config(DeviceConfig* cfg) {
     cfg->accel_odr = ACCEL_ODR_800HZ;
     cfg->gyro_odr = GYRO_ODR_800HZ;
     cfg->axis_mode = 3;             // 三轴模式
-    cfg->sample_duration_sec = 3;   // 每次采样 3 秒
+    cfg->sample_duration_sec = 2;   // 每次采样 2 秒
     cfg->sample_interval_min = 1;   // 每分钟采样一次
     cfg->velocity_threshold = 5.0f; // 速度阈值 5 mm/s
     cfg->kurtosis_threshold = 6.0f; // 峭度阈值 6.0
