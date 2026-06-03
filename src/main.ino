@@ -17,6 +17,8 @@
 #include "time_sync.h"
 #include "web_server.h"
 #include "dsp_engine.h"
+#include "baseline_manager.h"
+#include "auto_version.h"
 
 // =====================================================
 // 运行时采样参数（从 g_config 动态计算）
@@ -300,15 +302,30 @@ void web_task(void *pvParameters) {
                 Serial.printf("[WEB] 下次采样将在 %d 分钟后\n", g_config.sample_interval_min);
 
                 float vx, vy, vz, kx, ky, kz;
+                float axp, ayp, azp, dpx, dpy, dpz;
                 dsp_compute_features(accel_x, accel_y, accel_z,
                                    g_sample_buffer_size, g_sample_rate,
-                                   &vx, &vy, &vz, &kx, &ky, &kz);
+                                   &vx, &vy, &vz, &kx, &ky, &kz,
+                                   &axp, &ayp, &azp, &dpx, &dpy, &dpz);
 
+                // 先用固定阈值判断（用于基线学习决策）
                 uint8_t alarm = dsp_evaluate_alarm(vx, vy, vz, kx, ky, kz,
                                                  g_config.velocity_threshold,
                                                  g_config.kurtosis_threshold);
 
-                // WebSocket 广播特征值
+                // 基线追踪：仅在正常状态下学习
+                float max_v = fmaxf(fmaxf(vx, vy), vz);
+                float max_k = fmaxf(fmaxf(kx, ky), kz);
+                baseline_update(max_v, max_k, alarm);
+
+                // 如果自适应阈值已启用且基线已生效，用自适应阈值重新判断
+                if (baseline_is_enabled() && baseline_is_valid()) {
+                    alarm = dsp_evaluate_alarm(vx, vy, vz, kx, ky, kz,
+                                              baseline_get_velocity_threshold(),
+                                              baseline_get_kurtosis_threshold());
+                }
+
+                // WebSocket 广播特征值（53 字节）
                 FeatureReportPacket report;
                 report.header = MAGIC_UPLINK;
                 report.cmd = CMD_FEATURE_REPORT;
@@ -321,6 +338,12 @@ void web_task(void *pvParameters) {
                 report.x_kurtosis = kx;
                 report.y_kurtosis = ky;
                 report.z_kurtosis = kz;
+                report.x_accel_peak = axp;
+                report.y_accel_peak = ayp;
+                report.z_accel_peak = azp;
+                report.x_disp_p2p = dpx;
+                report.y_disp_p2p = dpy;
+                report.z_disp_p2p = dpz;
                 websocket_broadcast_feature(&report);
 
                 // 写 CSV 历史记录
@@ -328,15 +351,21 @@ void web_task(void *pvParameters) {
                 storage_get_timestamp(row.timestamp);
                 row.x_velocity = vx;
                 row.x_kurtosis = kx;
+                row.x_accel_peak = axp;
+                row.x_disp_p2p = dpx;
                 row.y_velocity = vy;
                 row.y_kurtosis = ky;
+                row.y_accel_peak = ayp;
+                row.y_disp_p2p = dpy;
                 row.z_velocity = vz;
                 row.z_kurtosis = kz;
+                row.z_accel_peak = azp;
+                row.z_disp_p2p = dpz;
                 row.alarm_status = alarm;
                 storage_write_csv_row(&row);
 
-                Serial.printf("[WEB] 特征值广播+CSV: Vx=%.2f Vy=%.2f Vz=%.2f | Kx=%.1f Ky=%.1f Kz=%.1f | alarm=%d\n",
-                              vx, vy, vz, kx, ky, kz, alarm);
+                Serial.printf("[WEB] 广播+CSV: V=%.2f/%.2f/%.2f K=%.1f/%.1f/%.1f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f alarm=%d\n",
+                              vx, vy, vz, kx, ky, kz, axp, ayp, azp, dpx, dpy, dpz, alarm);
             }
         }
 
@@ -400,7 +429,8 @@ void web_task(void *pvParameters) {
 void setup() {
     Serial.begin(115200);
     delay(1000);
-    Serial.println("\n=== ESP32-S3 Vibration Monitor v1.0 ===");
+    Serial.printf("\n=== ESP32-S3 Vibration Monitor %s ===\n", FW_VERSION);
+    Serial.printf("=== Commit: %s | Built: %s ===\n", FW_COMMIT, FW_BUILD_TIME);
     Serial.println("=== Periodic Sampling Mode ===");
 
     // OTA 启动验证：标记当前固件为有效（防止回滚死循环）
@@ -434,6 +464,11 @@ void setup() {
     }
     update_sample_params();
     Serial.println("[1] DONE");
+
+    // Step 1.5: Baseline
+    Serial.println("[1.5] baseline_init...");
+    baseline_init();
+    Serial.println("[1.5] DONE");
 
     // Step 2: Storage
     Serial.println("[2] storage_init...");

@@ -118,7 +118,7 @@ typedef struct {
 
 // =====================================================
 // 传感器上报特征值数据包（ESP32 → Web）
-// 固定长度 29 字节，命令字 0x10
+// 固定长度 53 字节，命令字 0x10
 // =====================================================
 typedef struct {
     uint32_t header;        // 魔数 0x5549A54D
@@ -132,7 +132,13 @@ typedef struct {
     float    x_kurtosis;    // X轴峭度指标
     float    y_kurtosis;    // Y轴峭度指标
     float    z_kurtosis;    // Z轴峭度指标
-} FeatureReportPacket;      // 共 29 字节
+    float    x_accel_peak;  // X轴加速度峰值 (g)
+    float    y_accel_peak;  // Y轴加速度峰值 (g)
+    float    z_accel_peak;  // Z轴加速度峰值 (g)
+    float    x_disp_p2p;    // X轴位移峰峰值 (μm)
+    float    y_disp_p2p;    // Y轴位移峰峰值 (μm)
+    float    z_disp_p2p;    // Z轴位移峰峰值 (μm)
+} FeatureReportPacket;      // 共 53 字节
 
 // =====================================================
 // 网页下发控制指令包（Web → ESP32）
@@ -164,10 +170,16 @@ typedef struct {
     char timestamp[20];     // "YYYY-MM-DD HH:MM:SS"
     float x_velocity;
     float x_kurtosis;
+    float x_accel_peak;     // X轴加速度峰值 (g)
+    float x_disp_p2p;       // X轴位移峰峰值 (μm)
     float y_velocity;
     float y_kurtosis;
+    float y_accel_peak;
+    float y_disp_p2p;
     float z_velocity;
     float z_kurtosis;
+    float z_accel_peak;
+    float z_disp_p2p;
     uint8_t alarm_status;
 } CSVDataRow;
 

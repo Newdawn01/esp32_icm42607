@@ -8,7 +8,9 @@
 #include "sensor_driver.h"
 #include "config_manager.h"
 #include "storage_manager.h"
+#include "baseline_manager.h"
 #include "time_sync.h"
+#include "auto_version.h"
 #include <WiFi.h>
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
@@ -115,7 +117,7 @@ static void handle_get_history(AsyncWebServerRequest *request) {
     response->addHeader("Access-Control-Allow-Origin", "*");
 
     // CSV 头
-    response->print("timestamp,x_velocity,x_kurtosis,y_velocity,y_kurtosis,z_velocity,z_kurtosis,alarm_status\n");
+    response->print("timestamp,x_velocity,x_kurtosis,x_accel_peak,x_disp_p2p,y_velocity,y_kurtosis,y_accel_peak,y_disp_p2p,z_velocity,z_kurtosis,z_accel_peak,z_disp_p2p,alarm_status\n");
 
     // 计算需要读取的天数（每分钟一条，每天约 1440 条）
     int max_days = (hours + 23) / 24;  // 向上取整
@@ -206,7 +208,9 @@ static void handle_get_status(AsyncWebServerRequest *request) {
     JsonDocument doc;
 
     // 设备信息
-    doc["firmware_version"] = "1.0";
+    doc["firmware_version"] = FW_VERSION;
+    doc["firmware_commit"] = FW_COMMIT;
+    doc["firmware_build"] = FW_BUILD_TIME;
     doc["device_addr"] = g_config.device_address;
     doc["wifi_ssid"] = g_config.ssid;
     doc["wifi_rssi"] = WiFi.RSSI();
@@ -224,6 +228,10 @@ static void handle_get_status(AsyncWebServerRequest *request) {
 
     // 时间状态
     doc["time_valid"] = g_config.time_valid;
+
+    // 基线状态
+    doc["baseline_valid"] = baseline_is_valid();
+    doc["baseline_samples"] = baseline_get_data()->samples;
 
     // 存储状态
     size_t total_kb, used_kb;
@@ -637,6 +645,22 @@ static void handle_get_waveform(AsyncWebServerRequest *request) {
     free(buf);
 }
 
+// =====================================================
+// 基线倍数下发
+// =====================================================
+static void handle_baseline_multiplier(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+    if (index + len != total) return;  // 等待完整 body
+    JsonDocument doc;
+    if (deserializeJson(doc, data, len)) {
+        request->send(400, "application/json", "{\"error\":\"JSON parse error\"}");
+        return;
+    }
+    float vm = doc["vel_multiplier"] | 0.0f;
+    float km = doc["kurt_multiplier"] | 0.0f;
+    baseline_set_multipliers(vm, km);
+    request->send(200, "application/json", "{\"status\":\"ok\"}");
+}
+
 void web_server_start(void) {
     // 创建服务器实例
     server = new AsyncWebServer(80);
@@ -660,6 +684,48 @@ void web_server_start(void) {
         handle_fs_upload);
     server->on("/api/scan", HTTP_GET, handle_get_scan);
     server->on("/api/waveform", HTTP_GET, handle_get_waveform);
+
+    // 基线管理 API
+    server->on("/api/baseline", HTTP_GET, [](AsyncWebServerRequest *request) {
+        const BaselineData *bl = baseline_get_data();
+        JsonDocument doc;
+        doc["valid"] = bl->valid;
+        doc["enabled"] = bl->enabled;
+        doc["samples"] = bl->samples;
+        doc["bl_velocity"] = bl->bl_velocity;
+        doc["bl_kurtosis"] = bl->bl_kurtosis;
+        doc["vel_multiplier"] = bl->vel_multiplier;
+        doc["kurt_multiplier"] = bl->kurt_multiplier;
+        doc["adaptive_vel_threshold"] = baseline_get_velocity_threshold();
+        doc["adaptive_kurt_threshold"] = baseline_get_kurtosis_threshold();
+        doc["fixed_vel_threshold"] = g_config.velocity_threshold;
+        doc["fixed_kurt_threshold"] = g_config.kurtosis_threshold;
+        String resp;
+        serializeJson(doc, resp);
+        request->send(200, "application/json", resp);
+    });
+
+    server->on("/api/baseline/reset", HTTP_POST, [](AsyncWebServerRequest *request) {
+        baseline_reset();
+        request->send(200, "application/json", "{\"status\":\"ok\"}");
+    });
+
+    server->on("/api/baseline/enable", HTTP_POST, [](AsyncWebServerRequest *request) {
+        if (request->hasParam("value", true)) {
+            String val = request->getParam("value", true)->value();
+            baseline_set_enabled(val == "1" || val == "true");
+        } else {
+            // toggle
+            baseline_set_enabled(!baseline_is_enabled());
+        }
+        request->send(200, "application/json",
+            baseline_is_enabled() ? "{\"enabled\":true}" : "{\"enabled\":false}");
+    });
+
+    server->on("/api/baseline/multiplier", HTTP_POST,
+        [](AsyncWebServerRequest *request) {},
+        NULL,
+        handle_baseline_multiplier);
     server->on("/api/wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
         Serial.printf("[%s] GET /api/wifi called\n", TAG);
         if (!request->hasParam("ssid")) {

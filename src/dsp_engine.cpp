@@ -164,74 +164,104 @@ void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t
 }
 
 // =====================================================
-// 综合特征计算 (v3.0 — 二阶 HPF + 速度后滤波)
+// 综合特征计算 (v4.0 — 完整 15 参数边缘端计算)
 // =====================================================
 
 void dsp_compute_features(
     const float *accel_x, const float *accel_y, const float *accel_z,
     size_t len, float sample_rate,
     float *x_velocity, float *y_velocity, float *z_velocity,
-    float *x_kurtosis, float *y_kurtosis, float *z_kurtosis
+    float *x_kurtosis, float *y_kurtosis, float *z_kurtosis,
+    float *x_accel_peak, float *y_accel_peak, float *z_accel_peak,
+    float *x_disp_p2p, float *y_disp_p2p, float *z_disp_p2p
 ) {
-    // 分配临时缓冲区（逐步分配，失败时释放已分配的）
     float *velocity_x = (float *)malloc(len * sizeof(float));
     float *velocity_y = (float *)malloc(len * sizeof(float));
     float *velocity_z = (float *)malloc(len * sizeof(float));
-    float *accel_filtered = (float *)malloc(len * sizeof(float));
+    float *buf = (float *)malloc(len * sizeof(float));  // 复用缓冲区
 
-    if (!velocity_x || !velocity_y || !velocity_z || !accel_filtered) {
+    if (!velocity_x || !velocity_y || !velocity_z || !buf) {
         Serial.printf("[%s] 内存分配失败!\n", TAG);
         if (velocity_x) free(velocity_x);
         if (velocity_y) free(velocity_y);
         if (velocity_z) free(velocity_z);
-        if (accel_filtered) free(accel_filtered);
+        if (buf) free(buf);
         *x_velocity = *y_velocity = *z_velocity = 0.0f;
         *x_kurtosis = *y_kurtosis = *z_kurtosis = 3.0f;
+        *x_accel_peak = *y_accel_peak = *z_accel_peak = 0.0f;
+        *x_disp_p2p = *y_disp_p2p = *z_disp_p2p = 0.0f;
         return;
     }
 
-    // 高通滤波截止频率
-    float accel_hp_cutoff = 1.0f;    // 加速度 HPF: 1 Hz（去 DC + 低频漂移）
-    float velocity_hp_cutoff = 0.5f; // 速度后滤波: 0.5 Hz（去积分漂移）
+    float accel_hp_cutoff = 1.0f;
+    float velocity_hp_cutoff = 0.5f;
+    float disp_hp_cutoff = 0.3f;  // 位移 HPF: 0.3 Hz（二次积分漂移更严重，用更低截止）
 
-    // 速度 HPF 滤波器（三轴共用一个系数，但各自独立状态）
     BiquadHPF vel_hpf_x, vel_hpf_y, vel_hpf_z;
     biquad_init(&vel_hpf_x, velocity_hp_cutoff, sample_rate);
     biquad_init(&vel_hpf_y, velocity_hp_cutoff, sample_rate);
     biquad_init(&vel_hpf_z, velocity_hp_cutoff, sample_rate);
 
-    // 处理 X 轴
-    memcpy(accel_filtered, accel_x, len * sizeof(float));
-    dsp_highpass_filter(accel_filtered, len, accel_hp_cutoff, sample_rate);
-    dsp_integrate_accel_to_velocity(accel_filtered, velocity_x, len, sample_rate);
+    // === X 轴 ===
+    memcpy(buf, accel_x, len * sizeof(float));
+    dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
+    *x_accel_peak = dsp_calc_peak(buf, len);           // 加速度峰值 (g)
+    *x_kurtosis = dsp_calc_kurtosis(buf, len);         // 峭度
+    dsp_integrate_accel_to_velocity(buf, velocity_x, len, sample_rate);
     for (size_t i = 0; i < len; i++) velocity_x[i] = biquad_process(&vel_hpf_x, velocity_x[i]);
-    *x_velocity = dsp_calc_rms(velocity_x, len);
-    *x_kurtosis = dsp_calc_kurtosis(accel_filtered, len);
+    *x_velocity = dsp_calc_rms(velocity_x, len);       // 速度 RMS (mm/s)
+    // 位移：对速度积分 → HPF 去漂移 → 峰峰值
+    dsp_highpass_filter(velocity_x, len, disp_hp_cutoff, sample_rate);
+    float dt = 1.0f / sample_rate;
+    buf[0] = 0.0f;
+    for (size_t i = 1; i < len; i++) {
+        buf[i] = buf[i-1] + (velocity_x[i] + velocity_x[i-1]) * 0.5f * dt;
+    }
+    // 速度 mm/s × 秒 = mm，转 μm
+    for (size_t i = 0; i < len; i++) buf[i] *= 1000.0f;
+    *x_disp_p2p = dsp_calc_peak_to_peak(buf, len);     // 位移峰峰值 (μm)
 
-    // 处理 Y 轴
-    memcpy(accel_filtered, accel_y, len * sizeof(float));
-    dsp_highpass_filter(accel_filtered, len, accel_hp_cutoff, sample_rate);
-    dsp_integrate_accel_to_velocity(accel_filtered, velocity_y, len, sample_rate);
+    // === Y 轴 ===
+    memcpy(buf, accel_y, len * sizeof(float));
+    dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
+    *y_accel_peak = dsp_calc_peak(buf, len);
+    *y_kurtosis = dsp_calc_kurtosis(buf, len);
+    dsp_integrate_accel_to_velocity(buf, velocity_y, len, sample_rate);
     for (size_t i = 0; i < len; i++) velocity_y[i] = biquad_process(&vel_hpf_y, velocity_y[i]);
     *y_velocity = dsp_calc_rms(velocity_y, len);
-    *y_kurtosis = dsp_calc_kurtosis(accel_filtered, len);
+    dsp_highpass_filter(velocity_y, len, disp_hp_cutoff, sample_rate);
+    buf[0] = 0.0f;
+    for (size_t i = 1; i < len; i++) {
+        buf[i] = buf[i-1] + (velocity_y[i] + velocity_y[i-1]) * 0.5f * dt;
+    }
+    for (size_t i = 0; i < len; i++) buf[i] *= 1000.0f;
+    *y_disp_p2p = dsp_calc_peak_to_peak(buf, len);
 
-    // 处理 Z 轴
-    memcpy(accel_filtered, accel_z, len * sizeof(float));
-    dsp_highpass_filter(accel_filtered, len, accel_hp_cutoff, sample_rate);
-    dsp_integrate_accel_to_velocity(accel_filtered, velocity_z, len, sample_rate);
+    // === Z 轴 ===
+    memcpy(buf, accel_z, len * sizeof(float));
+    dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
+    *z_accel_peak = dsp_calc_peak(buf, len);
+    *z_kurtosis = dsp_calc_kurtosis(buf, len);
+    dsp_integrate_accel_to_velocity(buf, velocity_z, len, sample_rate);
     for (size_t i = 0; i < len; i++) velocity_z[i] = biquad_process(&vel_hpf_z, velocity_z[i]);
     *z_velocity = dsp_calc_rms(velocity_z, len);
-    *z_kurtosis = dsp_calc_kurtosis(accel_filtered, len);
+    dsp_highpass_filter(velocity_z, len, disp_hp_cutoff, sample_rate);
+    buf[0] = 0.0f;
+    for (size_t i = 1; i < len; i++) {
+        buf[i] = buf[i-1] + (velocity_z[i] + velocity_z[i-1]) * 0.5f * dt;
+    }
+    for (size_t i = 0; i < len; i++) buf[i] *= 1000.0f;
+    *z_disp_p2p = dsp_calc_peak_to_peak(buf, len);
 
-    // 释放内存
     free(velocity_x);
     free(velocity_y);
     free(velocity_z);
-    free(accel_filtered);
+    free(buf);
 
-    Serial.printf("[%s] v3.0 特征: Vx=%.2f Vy=%.2f Vz=%.2f mm/s | Kx=%.2f Ky=%.2f Kz=%.2f\n",
+    Serial.printf("[%s] v4.0: V=%.2f/%.2f/%.2f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f K=%.2f/%.2f/%.2f\n",
                   TAG, *x_velocity, *y_velocity, *z_velocity,
+                  *x_accel_peak, *y_accel_peak, *z_accel_peak,
+                  *x_disp_p2p, *y_disp_p2p, *z_disp_p2p,
                   *x_kurtosis, *y_kurtosis, *z_kurtosis);
 }
 
