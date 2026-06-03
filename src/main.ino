@@ -375,17 +375,19 @@ void web_task(void *pvParameters) {
             while (xQueueReceive(xDataQueue, &leftover, 0) == pdTRUE) {}
         }
 
-        // WiFi 重连（每 10 秒重试，6 次失败后切 AP 模式）
+        // WiFi 重连（指数退避：2s→4s→8s，3次失败后切 AP 模式，总计约 14 秒）
         if (WiFi.getMode() == WIFI_STA && WiFi.status() != WL_CONNECTED) {
             static unsigned long last_reconnect = 0;
             static uint8_t reconnect_fail_count = 0;
-            if (millis() - last_reconnect > 10000) {
+            // 指数退避：2s, 4s, 8s（最小 2 秒，最大 8 秒）
+            unsigned long backoff_ms = min(2000UL * (1UL << reconnect_fail_count), 8000UL);
+            if (millis() - last_reconnect > backoff_ms) {
                 WiFi.reconnect();
                 last_reconnect = millis();
                 reconnect_fail_count++;
-                Serial.printf("[WEB] WiFi 重连尝试 %d/6\n", reconnect_fail_count);
-                if (reconnect_fail_count >= 6) {
-                    Serial.println("[WEB] WiFi 重连失败 6 次，切换 AP 模式");
+                Serial.printf("[WEB] WiFi 重连尝试 %d/3 (退避 %lu ms)\n", reconnect_fail_count, backoff_ms);
+                if (reconnect_fail_count >= 3) {
+                    Serial.println("[WEB] WiFi 重连失败 3 次，切换 AP 配网模式");
                     reconnect_fail_count = 0;
                     WiFi.disconnect();
                     enter_ap_mode();

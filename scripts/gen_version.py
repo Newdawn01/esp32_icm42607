@@ -7,13 +7,19 @@ import subprocess
 import os
 import time
 
+# =====================================================
+# 基础版本号 — 每次发布新版本时手动更新此处
+# 例如: "4.0", "4.1", "5.0"
+# =====================================================
+BASE_VERSION = "4.0"
+
 
 def main():
     # PlatformIO runs from project root
     project_dir = os.getcwd()
     include_dir = os.path.join(project_dir, "include")
 
-    # Get git info
+    # Get git commit hash
     try:
         commit = subprocess.check_output(
             ["git", "rev-parse", "--short=7", "HEAD"],
@@ -22,16 +28,32 @@ def main():
     except Exception:
         commit = "unknown"
 
+    # Get git tag (if any)
     try:
         tag = subprocess.check_output(
             ["git", "describe", "--tags", "--always", "--dirty"],
             cwd=project_dir, stderr=subprocess.DEVNULL
         ).decode().strip()
     except Exception:
-        tag = f"dev-{commit}"
+        tag = ""
+
+    # 版本号逻辑:
+    #   - 如果有正式版本 tag（以 'v' 开头，如 v4.0），直接使用 tag
+    #   - 否则使用 BASE_VERSION + commit hash（方便追溯）
+    if tag.startswith("v") and len(tag) < 20:
+        version = tag
+    else:
+        # 检查工作区是否有未提交修改
+        is_dirty = tag.endswith("-dirty") if tag else False
+        if commit != "unknown":
+            if is_dirty:
+                version = f"v{BASE_VERSION}-{commit}-dirty"
+            else:
+                version = f"v{BASE_VERSION}-{commit}"
+        else:
+            version = f"v{BASE_VERSION}"
 
     build_time = time.strftime("%Y-%m-%d %H:%M:%S")
-    version = tag if not tag.startswith("dev") and len(tag) < 20 else f"dev-{commit}"
 
     header_path = os.path.join(include_dir, "auto_version.h")
     content = f'''/**
@@ -48,7 +70,7 @@ def main():
 #endif // AUTO_VERSION_H
 '''
 
-    # Only write if changed (avoid recompilation)
+    # Only write if changed (avoid unnecessary recompilation)
     if os.path.exists(header_path):
         with open(header_path, "r", encoding="utf-8") as f:
             if f.read() == content:

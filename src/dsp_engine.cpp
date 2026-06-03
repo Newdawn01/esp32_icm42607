@@ -1,7 +1,10 @@
 /**
  * @file dsp_engine.cpp
  * @brief 数字信号处理引擎实现
- * @version 3.0 — P0 修复：二阶 Butterworth HPF + 速度后滤波 + 数值稳定性
+ * @version 4.1 — 修复Z轴数据异常：HPF前预减均值消除重力阶跃瞬态
+ *
+ * v4.0: 二阶 Butterworth HPF + 速度后滤波 + 数值稳定性
+ * v4.1: 增加 remove_mean 预处理，解决 Z 轴重力 DC 导致 HPF 阶跃响应过长问题
  */
 
 #include "dsp_engine.h"
@@ -44,6 +47,19 @@ static inline float biquad_process(BiquadHPF *f, float x) {
     f->y2 = f->y1;
     f->y1 = y;
     return y;
+}
+
+// =====================================================
+// 均值去除（预处理：减少 HPF 阶跃瞬态）
+// 在 HPF 之前调用，去除原始加速度中的重力 DC 分量
+// =====================================================
+
+static void remove_mean(float *data, size_t len) {
+    if (len == 0) return;
+    double sum = 0.0;
+    for (size_t i = 0; i < len; i++) sum += (double)data[i];
+    float mean = (float)(sum / len);
+    for (size_t i = 0; i < len; i++) data[i] -= mean;
 }
 
 // =====================================================
@@ -164,7 +180,7 @@ void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t
 }
 
 // =====================================================
-// 综合特征计算 (v4.0 — 完整 15 参数边缘端计算)
+// 综合特征计算 (v4.1 — 完整 15 参数边缘端计算 + 重力预补偿)
 // =====================================================
 
 void dsp_compute_features(
@@ -204,6 +220,7 @@ void dsp_compute_features(
 
     // === X 轴 ===
     memcpy(buf, accel_x, len * sizeof(float));
+    remove_mean(buf, len);  // 预减均值：去除重力 DC 分量，减少 HPF 阶跃瞬态
     dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
     *x_accel_peak = dsp_calc_peak(buf, len);           // 加速度峰值 (g)
     *x_kurtosis = dsp_calc_kurtosis(buf, len);         // 峭度
@@ -223,6 +240,7 @@ void dsp_compute_features(
 
     // === Y 轴 ===
     memcpy(buf, accel_y, len * sizeof(float));
+    remove_mean(buf, len);  // 预减均值：去除重力 DC 分量，减少 HPF 阶跃瞬态
     dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
     *y_accel_peak = dsp_calc_peak(buf, len);
     *y_kurtosis = dsp_calc_kurtosis(buf, len);
@@ -239,6 +257,7 @@ void dsp_compute_features(
 
     // === Z 轴 ===
     memcpy(buf, accel_z, len * sizeof(float));
+    remove_mean(buf, len);  // 预减均值：去除重力 DC 分量，减少 HPF 阶跃瞬态（关键修复：Z轴受1g重力影响最大）
     dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
     *z_accel_peak = dsp_calc_peak(buf, len);
     *z_kurtosis = dsp_calc_kurtosis(buf, len);
@@ -258,7 +277,7 @@ void dsp_compute_features(
     free(velocity_z);
     free(buf);
 
-    Serial.printf("[%s] v4.0: V=%.2f/%.2f/%.2f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f K=%.2f/%.2f/%.2f\n",
+    Serial.printf("[%s] v4.1: V=%.2f/%.2f/%.2f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f K=%.2f/%.2f/%.2f\n",
                   TAG, *x_velocity, *y_velocity, *z_velocity,
                   *x_accel_peak, *y_accel_peak, *z_accel_peak,
                   *x_disp_p2p, *y_disp_p2p, *z_disp_p2p,
