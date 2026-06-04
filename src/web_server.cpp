@@ -201,6 +201,14 @@ static void handle_post_config(AsyncWebServerRequest *request) {
     // 保存配置
     config_save();
 
+    // 如果传感器参数变了，立即同步到硬件（仅在非采样时生效）
+    if (!g_sampling_active) {
+        sensor_configure(g_config.accel_fs, g_config.gyro_fs,
+                         g_config.accel_odr, g_config.gyro_odr);
+        Serial.printf("[WEB] 传感器参数已同步: ODR=0x%02X FS=0x%02X\n",
+                      g_config.accel_odr, g_config.accel_fs);
+    }
+
     request->send(200, "application/json", "{\"status\":\"ok\"}");
 }
 
@@ -356,50 +364,35 @@ static void handle_get_ota(AsyncWebServerRequest *request) {
         <div class="ok" id="ok">✅ 固件升级成功！设备正在重启...</div>
         <div class="err" id="err">❌ 升级失败</div>
     </div>
-    <div class="card">
-        <h2>🌐 网页升级</h2>
-        <div class="info">上传 index.html 文件，更新网页界面。上传后设备自动重启。</div>
-        <form id="fsForm">
-            <input type="file" id="webfile" accept=".html" required>
-            <div class="progress" id="fsProgress"><div class="progress-bar" id="fsBar">0%</div></div>
-            <button type="submit" id="fsBtn">上传网页</button>
-        </form>
-        <div class="ok" id="fsOk">✅ 网页上传成功！设备正在重启...</div>
-        <div class="err" id="fsErr">❌ 上传失败</div>
-    </div>
     <script>
-        function setupUpload(formId, fileId, api, btnId, progressId, barId, okId, errId) {
-            document.getElementById(formId).onsubmit = async (e) => {
-                e.preventDefault();
-                const file = document.getElementById(fileId).files[0];
-                if (!file) return;
-                const btn = document.getElementById(btnId);
-                const progress = document.getElementById(progressId);
-                const bar = document.getElementById(barId);
-                const okDiv = document.getElementById(okId);
-                const errDiv = document.getElementById(errId);
-                btn.disabled = true; btn.textContent = '上传中...';
-                progress.style.display = 'block'; okDiv.style.display = 'none'; errDiv.style.display = 'none';
-                const xhr = new XMLHttpRequest();
-                xhr.open('POST', api, true);
-                xhr.upload.onprogress = (ev) => {
-                    if (ev.lengthComputable) {
-                        const pct = Math.round(ev.loaded / ev.total * 100);
-                        bar.style.width = pct + '%'; bar.textContent = pct + '%';
-                    }
-                };
-                xhr.onload = () => {
-                    if (xhr.status === 200) { okDiv.style.display = 'block'; btn.textContent = '完成'; }
-                    else { errDiv.style.display = 'block'; errDiv.textContent = '❌ ' + xhr.responseText; btn.disabled = false; btn.textContent = '重试'; }
-                };
-                xhr.onerror = () => { errDiv.style.display = 'block'; btn.disabled = false; btn.textContent = '重试'; };
-                const formData = new FormData();
-                formData.append('file', file);
-                xhr.send(formData);
+        document.getElementById('otaForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const file = document.getElementById('firmware').files[0];
+            if (!file) return;
+            const btn = document.getElementById('btn');
+            const progress = document.getElementById('progress');
+            const bar = document.getElementById('bar');
+            const okDiv = document.getElementById('ok');
+            const errDiv = document.getElementById('err');
+            btn.disabled = true; btn.textContent = '上传中...';
+            progress.style.display = 'block'; okDiv.style.display = 'none'; errDiv.style.display = 'none';
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/ota', true);
+            xhr.upload.onprogress = (ev) => {
+                if (ev.lengthComputable) {
+                    const pct = Math.round(ev.loaded / ev.total * 100);
+                    bar.style.width = pct + '%'; bar.textContent = pct + '%';
+                }
             };
-        }
-        setupUpload('otaForm', 'firmware', '/api/ota', 'btn', 'progress', 'bar', 'ok', 'err');
-        setupUpload('fsForm', 'webfile', '/api/fs-upload', 'fsBtn', 'fsProgress', 'fsBar', 'fsOk', 'fsErr');
+            xhr.onload = () => {
+                if (xhr.status === 200) { okDiv.style.display = 'block'; btn.textContent = '完成'; }
+                else { errDiv.style.display = 'block'; errDiv.textContent = '❌ ' + xhr.responseText; btn.disabled = false; btn.textContent = '重试'; }
+            };
+            xhr.onerror = () => { errDiv.style.display = 'block'; btn.disabled = false; btn.textContent = '重试'; };
+            const formData = new FormData();
+            formData.append('file', file);
+            xhr.send(formData);
+        };
     </script>
 </body>
 </html>
@@ -485,9 +478,9 @@ static void handle_fs_upload(AsyncWebServerRequest *request, String filename, si
         int lastSlash = max((int)filename.lastIndexOf('/'), (int)filename.lastIndexOf('\\'));
         fs_upload_name = (lastSlash >= 0) ? filename.substring(lastSlash + 1) : filename;
         fs_upload_len = 0;
-        // 分配缓冲区（最大 64KB，index.html 约 30-40KB）
+        // 分配缓冲区（最大 128KB，index.html 约 77KB）
         if (fs_upload_buf) free(fs_upload_buf);
-        fs_upload_cap = 65536;
+        fs_upload_cap = 131072;  // 128KB 缓冲区，支持更大的 index.html
         fs_upload_buf = (uint8_t *)malloc(fs_upload_cap);
         if (!fs_upload_buf) {
             Serial.printf("[FS-OTA] 内存分配失败\n");
@@ -662,6 +655,11 @@ static void handle_baseline_multiplier(AsyncWebServerRequest *request, uint8_t *
 }
 
 void web_server_start(void) {
+    // 全局 CORS 头：允许跨域访问（多设备扫描/手动添加必需）
+    DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+    DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    DefaultHeaders::Instance().addHeader("Access-Control-Allow-Headers", "Content-Type");
+
     // 创建服务器实例
     server = new AsyncWebServer(80);
     ws = new AsyncWebSocket("/ws");
@@ -669,6 +667,11 @@ void web_server_start(void) {
     // WebSocket 配置
     ws->onEvent(on_ws_event);
     server->addHandler(ws);
+
+    // 全局 OPTIONS 预检请求处理（CORS 跨域必需）
+    server->on("*", HTTP_OPTIONS, [](AsyncWebServerRequest *request) {
+        request->send(204);
+    });
 
     // API 路由
     server->on("/api/realtime", HTTP_GET, handle_get_realtime);
@@ -748,13 +751,19 @@ void web_server_start(void) {
 
     // 配网页面（AP 模式）
     server->on("/config", HTTP_GET, [](AsyncWebServerRequest *request) {
+        // 动态生成 AP 名称（MAC 后 4 位）
+        uint8_t mac[6];
+        WiFi.macAddress(mac);
+        char ap_ssid[32];
+        snprintf(ap_ssid, sizeof(ap_ssid), "sensor-%02X%02X", mac[4], mac[5]);
+
         String html = R"(
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>振动传感器配网</title>
+    <title>)" + String(ap_ssid) + R"(</title>
     <style>
         body { font-family: Arial, sans-serif; max-width: 400px; margin: 40px auto; padding: 20px; background: #f5f5f5; }
         h1 { color: #333; font-size: 20px; }
@@ -772,7 +781,7 @@ void web_server_start(void) {
 </head>
 <body>
     <h1>振动传感器配网</h1>
-    <div class="tip"><b>重要：</b>请确保手机已关闭移动数据，仅通过本热点 <span id="apName">VIBE_XX</span> 联网</div>
+    <div class="tip"><b>重要：</b>请确保手机已关闭移动数据，仅通过本热点 <b>)" + String(ap_ssid) + R"(</b> 联网</div>
     <form id="wifiForm">
         <label>WiFi 名称 (2.4GHz):</label>
         <input type="text" id="ssid" placeholder="输入 2.4G WiFi 名称" required>
@@ -790,8 +799,6 @@ void web_server_start(void) {
         <div class="ok">连接成功后，在上位机软件输入传感器 IP 即可接收数据（IP 可从串口输出查看）</div>
     </div>
     <script>
-        // 显示当前 AP 名称
-        document.getElementById('apName').textContent = location.hostname === '192.168.4.1' ? document.title : 'VIBE_XX';
         const btn = document.getElementById('btn');
         const statusDiv = document.getElementById('status');
         const resultDiv = document.getElementById('result');
@@ -826,21 +833,43 @@ void web_server_start(void) {
         request->send(200, "text/html", html);
     });
 
-    // 静态文件服务 — 按需查找 LittleFS，不存在则回退
+    // Captive Portal：拦截各平台的网络检测请求，直接返回配网页面
+    // Apple: /hotspot-detect.html → 200 "Success"
+    // Android: /generate_204 → 204 No Content
+    // Windows: /connecttest.txt, /ncsi.txt
+    server->on("/hotspot-detect.html", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+    });
+    server->on("/generate_204", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(204);
+    });
+    server->on("/gen_204", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(204);
+    });
+    server->on("/connecttest.txt", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "text/plain", "Microsoft Connect Test");
+    });
+    server->on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "text/plain", "Microsoft NCSI");
+    });
+    server->on("/redirect", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->redirect("http://192.168.4.1/config");
+    });
+    server->on("/canonical.html", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+    });
+    server->on("/success.txt", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "text/plain", "success");
+    });
+
     // 注意：onNotFound 只在所有已注册路由都不匹配时才调用
-    // 所以 /ota、/api/* 等路由会先被匹配，不会走到这里
     server->onNotFound([](AsyncWebServerRequest *request) {
         String url = request->url();
         Serial.printf("[%s] NotFound: %s\n", TAG, url.c_str());
-        // 去除尾部斜杠后重试（/ota/ → /ota）
-        if (url.endsWith("/")) {
-            url.remove(url.length() - 1);
-        }
-        // 尝试从 LittleFS 提供文件（仅当 URL 以 "." 结尾，说明是静态文件）
+        // 尝试从 LittleFS 提供文件
         if (url.indexOf(".") > 0 && LittleFS.exists(url)) {
             request->send(LittleFS, url);
         } else if (LittleFS.exists("/index.html")) {
-            // SPA：非文件请求都返回 index.html
             request->send(LittleFS, "/index.html", "text/html");
         } else {
             request->redirect("/config");
@@ -894,16 +923,18 @@ void mdns_stop(void) {
 
 void enter_ap_mode(void) {
     WiFi.mode(WIFI_AP);
-    // 动态生成 AP 名称：VIBE_XX（XX 为设备地址编号）
+    // 动态生成 AP 名称：sensor-XXYY（MAC 地址后 4 位，确保唯一）
     char ap_ssid[32];
-    snprintf(ap_ssid, sizeof(ap_ssid), "VIBE_%02d", g_config.device_address);
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    snprintf(ap_ssid, sizeof(ap_ssid), "sensor-%02X%02X", mac[4], mac[5]);
     WiFi.softAP(ap_ssid, AP_PASSWORD);
 
     // 配置 AP IP
-    IPAddress local_ip(192, 168, 4, 1);
+    IPAddress ap_ip(192, 168, 4, 1);
     IPAddress gateway(192, 168, 4, 1);
     IPAddress subnet(255, 255, 255, 0);
-    WiFi.softAPConfig(local_ip, gateway, subnet);
+    WiFi.softAPConfig(ap_ip, gateway, subnet);
 
     Serial.printf("[%s] AP 模式已启动: %s, IP: %s\n",
                   TAG, ap_ssid, WiFi.softAPIP().toString().c_str());

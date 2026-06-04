@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>恢复模式 - 振动传感器</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#1a1a2e;color:#e0e0e0;min-height:100vh;padding:20px}
+h1{font-size:18px;color:#00d4ff;margin-bottom:8px}
+.sub{font-size:12px;color:#888;margin-bottom:20px}
+.card{background:#16213e;border:1px solid #0f3460;border-radius:8px;padding:16px;margin-bottom:16px}
+.card h2{font-size:14px;color:#00d4ff;margin-bottom:12px}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:11px;color:#888;margin-bottom:4px}
+.field input[type=file]{width:100%;padding:8px;background:#0f3460;border:1px solid #1a4080;border-radius:4px;color:#e0e0e0;font-size:13px}
+.btn{display:block;width:100%;padding:10px;border:none;border-radius:6px;font-size:14px;font-weight:600;cursor:pointer;margin-top:8px}
+.btn.primary{background:#00d4ff;color:#1a1a2e}
+.btn.primary:hover{background:#00b8d4}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+#status{padding:8px;border-radius:4px;font-size:12px;margin-top:8px;display:none}
+#status.ok{display:block;background:#0a3d2a;color:#00e676;border:1px solid #00e676}
+#status.err{display:block;background:#3d0a0a;color:#ff5252;border:1px solid #ff5252}
+#status.info{display:block;background:#0a1a3d;color:#448aff;border:1px solid #448aff}
+.info-row{display:flex;justify-content:space-between;padding:4px 0;font-size:13px;border-bottom:1px solid #0f3460}
+.info-row:last-child{border:none}
+.info-row .k{color:#888}
+.info-row .v{color:#e0e0e0;font-weight:500}
+.warning{background:#3d2a0a;border:1px solid #ff9800;border-radius:6px;padding:12px;font-size:12px;color:#ffb74d;margin-bottom:16px}
+.progress{height:4px;background:#0f3460;border-radius:2px;margin-top:8px;overflow:hidden;display:none}
+.progress .bar{height:100%;background:#00d4ff;width:0%;transition:width .3s}
+</style>
+</head>
+<body>
+<h1>⚠️ 恢复模式</h1>
+<div class="sub">主页面加载异常，请在此重新上传网页文件</div>
+
+<div class="warning">
+  <b>如何使用：</b><br>
+  1. 先上传固件（<code>firmware.bin</code>），等待重启<br>
+  2. 再上传网页（<code>index.html</code>），等待重启<br>
+  3. 页面将自动恢复正常
+</div>
+
+<div class="card">
+  <h2>📡 设备状态</h2>
+  <div id="deviceInfo"><div class="info-row"><span class="k">加载中...</span></div></div>
+</div>
+
+<div class="card">
+  <h2>🔧 上传固件</h2>
+  <div class="field">
+    <input type="file" id="fwFile" accept=".bin">
+  </div>
+  <div class="progress" id="fwProgress"><div class="bar" id="fwBar"></div></div>
+  <div id="status"></div>
+  <button class="btn primary" id="fwBtn" onclick="uploadFirmware()">上传固件到本机</button>
+</div>
+
+<div class="card">
+  <h2>🌐 上传网页</h2>
+  <div class="field">
+    <input type="file" id="fsFile" accept=".html,.htm">
+  </div>
+  <div class="progress" id="fsProgress"><div class="bar" id="fsBar"></div></div>
+  <div id="status2"></div>
+  <button class="btn primary" id="fsBtn" onclick="uploadWebpage()">上传网页到本机</button>
+</div>
+
+<script>
+// 加载设备状态
+fetch('/api/status').then(r=>r.json()).then(d=>{
+  const el=document.getElementById('deviceInfo');
+  el.innerHTML=`
+    <div class="info-row"><span class="k">设备编号</span><span class="v">#${d.device_addr}</span></div>
+    <div class="info-row"><span class="k">固件版本</span><span class="v">${d.firmware_version||'未知'}</span></div>
+    <div class="info-row"><span class="k">IP 地址</span><span class="v">${d.ip||location.hostname}</span></div>
+    <div class="info-row"><span class="k">WiFi</span><span class="v">${d.wifi_ssid||'未连接'}</span></div>
+    <div class="info-row"><span class="k">信号强度</span><span class="v">${d.wifi_rssi||'?'} dBm</span></div>
+  `;
+}).catch(()=>{
+  document.getElementById('deviceInfo').innerHTML='<div class="info-row"><span class="k" style="color:#ff5252">无法获取设备状态</span></div>';
+});
+
+function showStatus(id, msg, type) {
+  const el=document.getElementById(id);
+  el.textContent=msg;
+  el.className=type;
+}
+
+function uploadFirmware() {
+  const file=document.getElementById('fwFile').files[0];
+  if(!file){showStatus('status','请先选择固件文件','err');return;}
+  const btn=document.getElementById('fwBtn');
+  const progress=document.getElementById('fwProgress');
+  const bar=document.getElementById('fwBar');
+  btn.disabled=true; btn.textContent='上传中...';
+  progress.style.display='block';
+  showStatus('status','正在上传...','info');
+
+  const fd=new FormData();
+  fd.append('firmware',file,file.name);
+  const xhr=new XMLHttpRequest();
+  xhr.upload.onprogress=function(e){
+    if(e.lengthComputable){
+      const pct=Math.round(e.loaded/e.total*100);
+      bar.style.width=pct+'%';
+      showStatus('status','上传中 '+pct+'%','info');
+    }
+  };
+  xhr.onload=function(){
+    if(xhr.status>=200&&xhr.status<300){
+      showStatus('status','✅ 上传成功，设备即将重启...','ok');
+      setTimeout(()=>{btn.disabled=false;btn.textContent='上传固件到本机';progress.style.display='none';},3000);
+    } else {
+      showStatus('status','❌ 上传失败: HTTP '+xhr.status,'err');
+      btn.disabled=false;btn.textContent='上传固件到本机';progress.style.display='none';
+    }
+  };
+  xhr.onerror=function(){
+    showStatus('status','❌ 连接失败','err');
+    btn.disabled=false;btn.textContent='上传固件到本机';progress.style.display='none';
+  };
+  xhr.open('POST','/api/ota');
+  xhr.send(fd);
+}
+
+function uploadWebpage() {
+  const file=document.getElementById('fsFile').files[0];
+  if(!file){showStatus('status2','请先选择网页文件','err');return;}
+  const btn=document.getElementById('fsBtn');
+  const progress=document.getElementById('fsProgress');
+  const bar=document.getElementById('fsBar');
+  btn.disabled=true; btn.textContent='上传中...';
+  progress.style.display='block';
+  showStatus('status2','正在上传...','info');
+
+  const fd=new FormData();
+  fd.append('file',file,file.name);
+  const xhr=new XMLHttpRequest();
+  xhr.upload.onprogress=function(e){
+    if(e.lengthComputable){
+      const pct=Math.round(e.loaded/e.total*100);
+      bar.style.width=pct+'%';
+      showStatus('status2','上传中 '+pct+'%','info');
+    }
+  };
+  xhr.onload=function(){
+    if(xhr.status>=200&&xhr.status<300){
+      showStatus('status2','✅ 上传成功，设备即将重启...','ok');
+      setTimeout(()=>{btn.disabled=false;btn.textContent='上传网页到本机';progress.style.display='none';},3000);
+    } else {
+      showStatus('status2','❌ 上传失败: HTTP '+xhr.status,'err');
+      btn.disabled=false;btn.textContent='上传网页到本机';progress.style.display='none';
+    }
+  };
+  xhr.onerror=function(){
+    showStatus('status2','❌ 连接失败','err');
+    btn.disabled=false;btn.textContent='上传网页到本机';progress.style.display='none';
+  };
+  xhr.open('POST','/api/fs-upload');
+  xhr.send(fd);
+}
+</script>
+</body>
+</html>

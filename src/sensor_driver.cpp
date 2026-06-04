@@ -74,22 +74,31 @@ uint8_t sensor_read_reg(uint8_t reg) {
 // 读: BLK_SEL_R → MADDR_R → 等待 10us → M_R → 等待 10us
 // =====================================================
 void sensor_mreg_write(uint8_t blk_sel, uint8_t maddr, uint8_t value) {
-    spi_lock();
-    _write_reg_unlocked(ICM42607_REG_BLK_SEL_W, blk_sel);
-    delayMicroseconds(10);
-    _write_reg_unlocked(ICM42607_REG_MADDR_W, maddr);
-    delayMicroseconds(10);
-    _write_reg_unlocked(ICM42607_REG_M_W, value);
-    delayMicroseconds(10);
-    // 恢复 BLK_SEL_W = 0x00
-    _write_reg_unlocked(ICM42607_REG_BLK_SEL_W, 0x00);
-    spi_unlock();
+    // 最多重试 3 次（MREG 写入在电源状态变化后可能失败）
+    for (int attempt = 0; attempt < 3; attempt++) {
+        spi_lock();
+        _write_reg_unlocked(ICM42607_REG_BLK_SEL_W, blk_sel);
+        delayMicroseconds(20);
+        _write_reg_unlocked(ICM42607_REG_MADDR_W, maddr);
+        delayMicroseconds(20);
+        _write_reg_unlocked(ICM42607_REG_M_W, value);
+        delayMicroseconds(20);
+        _write_reg_unlocked(ICM42607_REG_BLK_SEL_W, 0x00);
+        spi_unlock();
+        delay(5);
 
-    // 回读验证
-    uint8_t readback = sensor_mreg_read(blk_sel, maddr);
-    Serial.printf("[MREG] WRITE blk=0x%02X addr=0x%02X val=0x%02X → readback=0x%02X %s\n",
-                  blk_sel, maddr, value, readback,
-                  (readback == value) ? "OK" : "FAIL");
+        uint8_t readback = sensor_mreg_read(blk_sel, maddr);
+        if (readback == value) {
+            Serial.printf("[MREG] WRITE blk=0x%02X addr=0x%02X val=0x%02X → readback=0x%02X OK (attempt %d)\n",
+                          blk_sel, maddr, value, readback, attempt + 1);
+            return;
+        }
+        Serial.printf("[MREG] WRITE blk=0x%02X addr=0x%02X val=0x%02X → readback=0x%02X FAIL (attempt %d), retrying...\n",
+                      blk_sel, maddr, value, readback, attempt + 1);
+        delay(10);
+    }
+    Serial.printf("[MREG] WRITE blk=0x%02X addr=0x%02X val=0x%02X → FINAL FAIL after 3 attempts\n",
+                  blk_sel, maddr, value);
 }
 
 uint8_t sensor_mreg_read(uint8_t blk_sel, uint8_t maddr) {
@@ -184,21 +193,23 @@ bool sensor_init(void) {
     // 恢复
     _write_reg_unlocked(ICM42607_REG_FIFO_CONFIG2, 0x00);
 
-    // 禁用 APEX 扩展 FIFO 到 2.25KB — SENSOR_CONFIG3 (MREG1, 0x06) bit6
+    // MREG 配置必须在 PWR_MGMT0=0x00（reset 默认）时完成
+    // PWR_MGMT0=0x02（仅 accel LN）会导致 MREG 写入失败（ICM-42607 硬件特性）
+    // 1. 禁用 APEX — SENSOR_CONFIG3 (MREG1, 0x06) bit6
     sensor_mreg_write(0x00, MREG1_SENSOR_CONFIG3, SENSOR_CONFIG3_APEX_DISABLE);
     Serial.printf("[%s] APEX disabled, FIFO expanded to 2.25KB\n", TAG);
+
+    // 2. 启用加速度计 FIFO — FIFO_CONFIG5 (MREG1, 0x01) bit0
+    sensor_mreg_write(0x00, MREG1_FIFO_CONFIG5, FIFO_CONFIG5_ACCEL_EN);
 
     // Apply config (ODR/量程)
     sensor_configure(g_config.accel_fs, g_config.gyro_fs,
                      g_config.accel_odr, g_config.gyro_odr);
 
-    // 唤醒传感器 — PWR_MGMT0 (0x1F) = 0x0F (gyro+accel LN mode)
-    // 对比报告: 从关闭模式切出后需等待 200µs 才能写其他寄存器
+    // 最后才设电源模式（MREG 配置已完成）
+    // 必须用 0x0F（gyro+accel LN），0x02 会重置 MREG 寄存器（ICM-42607 硬件特性）
     _write_reg_unlocked(ICM42607_REG_PWR_MGMT0, 0x0F);
     delayMicroseconds(200);
-
-    uint8_t pwr_now = sensor_read_reg(ICM42607_REG_PWR_MGMT0);
-    Serial.printf("[%s] PWR_MGMT0=0x%02X (expected 0x0F)\n", TAG, pwr_now);
 
     sensor_initialized = true;
     Serial.printf("[%s] Sensor init done\n", TAG);
@@ -247,26 +258,23 @@ bool sensor_init_fifo(uint16_t watermark) {
     // 5. 配置 FIFO 模式: stream — FIFO_CONFIG (0x04) bit[7:6]=00
     _write_reg_unlocked(ICM42607_REG_FIFO_CONFIG, FIFO_CONFIG_MODE_STREAM);
 
-    // 6. 启用加速度计数据写入 FIFO — FIFO_CONFIG5 (MREG1, 0x01) bit0
-    spi_unlock();
-    sensor_mreg_write(0x00, MREG1_FIFO_CONFIG5, FIFO_CONFIG5_ACCEL_EN);
-    spi_lock();
+    // FIFO_CONFIG5 (accel_en) 已在 sensor_init() 中通过 MREG 写入完成
 
-    // 7. 解除 FIFO 旁路 — FIFO_CONFIG1 (0x28) bit0=0
+    // 6. 解除 FIFO 旁路 — FIFO_CONFIG1 (0x28) bit0=0
     _write_reg_unlocked(ICM42607_REG_FIFO_CONFIG1,
                         FIFO_CONFIG1_STREAM | FIFO_CONFIG1_NORMAL);
 
-    // 8. 中断引脚配置 — 传感器唤醒后重试
+    // 7. 中断引脚配置 — 传感器唤醒后重试
     //    INT_CONFIG (0x02): 推挽(bit1=1) + 高有效(bit0=1)
     delay(1);
     _write_reg_unlocked(ICM42607_REG_INT_CONFIG,
                         INT_CONFIG_INT1_PUSH_PULL | INT_CONFIG_INT1_POLARITY_HIGH);
     delayMicroseconds(10);
 
-    // 9. 等待 FIFO 稳定
+    // 8. 等待 FIFO 稳定
     delayMicroseconds(200);
 
-    // 10. 寄存器回读诊断
+    // 9. 寄存器回读诊断
     uint8_t fifo_cfg_r   = _read_reg_unlocked(ICM42607_REG_FIFO_CONFIG);
     uint8_t fifo_cfg1_r  = _read_reg_unlocked(ICM42607_REG_FIFO_CONFIG1);
     uint8_t fifo_cfg2_r  = _read_reg_unlocked(ICM42607_REG_FIFO_CONFIG2);
@@ -437,7 +445,7 @@ void sensor_enter_low_power(void) {
 }
 
 void sensor_wakeup(void) {
-    sensor_write_reg(ICM42607_REG_PWR_MGMT0, 0x0F);
+    sensor_write_reg(ICM42607_REG_PWR_MGMT0, 0x0F);  // gyro+accel LN（必须保持 0x0F，否则 MREG 重置）
     delay(100);
 }
 
