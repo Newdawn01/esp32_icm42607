@@ -1,13 +1,15 @@
 /**
  * @file dsp_engine.cpp
  * @brief 数字信号处理引擎实现
- * @version 4.1 — 修复Z轴数据异常：HPF前预减均值消除重力阶跃瞬态
+ * @version 5.0 — DSP集成温漂补偿 + 3σ离群值剔除
  *
  * v4.0: 二阶 Butterworth HPF + 速度后滤波 + 数值稳定性
  * v4.1: 增加 remove_mean 预处理，解决 Z 轴重力 DC 导致 HPF 阶跃响应过长问题
+ * v5.0: 集成温度漂移补偿 + 3σ离群值剔除（保护积分不发散）
  */
 
 #include "dsp_engine.h"
+#include "temp_calib_manager.h"
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
@@ -50,6 +52,48 @@ static inline float biquad_process(BiquadHPF *f, float x) {
 }
 
 // =====================================================
+// 3σ 离群值剔除（保护积分不发散）
+// 在温补之后、remove_mean 之前调用
+// =====================================================
+
+static void reject_outliers_3sigma(float *data, size_t len) {
+    if (len < 10) return;  // 数据太少，不做剔除
+
+    // 计算均值和标准差
+    double sum = 0.0, sum_sq = 0.0;
+    for (size_t i = 0; i < len; i++) {
+        sum += (double)data[i];
+        sum_sq += (double)data[i] * (double)data[i];
+    }
+    double mean = sum / (double)len;
+    double variance = sum_sq / (double)len - mean * mean;
+    if (variance < 0.0) variance = 0.0;
+    float std = (float)sqrt(variance);
+
+    if (std < 1e-6f) return;  // 数据几乎无变化，不做剔除
+
+    // 检测离群点并用线性插值替换
+    size_t outlier_count = 0;
+    float threshold = 3.0f * std;
+
+    for (size_t i = 0; i < len; i++) {
+        if (fabsf(data[i] - (float)mean) > threshold) {
+            outlier_count++;
+            // 线性插值：用前后非离群点的平均值替换
+            float prev_val = (i > 0) ? data[i - 1] : data[i + 1];
+            float next_val = (i < len - 1) ? data[i + 1] : data[i - 1];
+            data[i] = (prev_val + next_val) * 0.5f;
+        }
+    }
+
+    // 安全检查：如果离群点比例 > 20%，可能是真实冲击信号，打印警告
+    if (outlier_count > len / 5) {
+        Serial.printf("[DSP] 警告: 3σ剔除替换了 %d/%d 个采样点 (%.1f%%)，可能是真实冲击\n",
+                      (int)outlier_count, (int)len, 100.0f * outlier_count / len);
+    }
+}
+
+// =====================================================
 // 均值去除（预处理：减少 HPF 阶跃瞬态）
 // 在 HPF 之前调用，去除原始加速度中的重力 DC 分量
 // =====================================================
@@ -79,27 +123,36 @@ float dsp_calc_rms(const float *data, size_t len) {
 float dsp_calc_kurtosis(const float *data, size_t len) {
     if (len < 4) return 3.0f;
 
+    // 跳过前 10% 数据（HPF 瞬态响应段），避免瞬态摆动污染峭度计算
+    // 1Hz HPF @ 800Hz 采样，瞬态约 0.8 秒 = 640 样本，占 2 秒窗口的 40%
+    // 用 10% 作为保守估计，只丢弃最剧烈的起始段
+    size_t skip = len / 10;
+    if (skip < 1) skip = 1;
+    const float *d = data + skip;
+    size_t n = len - skip;
+    if (n < 4) return 3.0f;
+
     // Welford 在线算法计算均值和方差（单遍遍历）
     double mean = 0.0;
     double m2 = 0.0;
-    for (size_t i = 0; i < len; i++) {
-        double delta = (double)data[i] - mean;
+    for (size_t i = 0; i < n; i++) {
+        double delta = (double)d[i] - mean;
         mean += delta / (i + 1);
-        double delta2 = (double)data[i] - mean;
+        double delta2 = (double)d[i] - mean;
         m2 += delta * delta2;
     }
-    double var = m2 / len;
+    double var = m2 / n;
 
     if (var < 1e-20) return 3.0f;  // var² 下溢保护
 
     // 计算四阶中心矩（用 double 精度）
     double m4 = 0.0;
-    for (size_t i = 0; i < len; i++) {
-        double diff = (double)data[i] - mean;
+    for (size_t i = 0; i < n; i++) {
+        double diff = (double)d[i] - mean;
         double d2 = diff * diff;
         m4 += d2 * d2;
     }
-    m4 /= len;
+    m4 /= n;
 
     float kurtosis = (float)(m4 / (var * var));
 
@@ -180,7 +233,7 @@ void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t
 }
 
 // =====================================================
-// 综合特征计算 (v4.1 — 完整 15 参数边缘端计算 + 重力预补偿)
+// 综合特征计算 (v5.0 — 完整 15 参数边缘端计算 + 温度补偿 + 3σ剔除)
 // =====================================================
 
 void dsp_compute_features(
@@ -189,7 +242,8 @@ void dsp_compute_features(
     float *x_velocity, float *y_velocity, float *z_velocity,
     float *x_kurtosis, float *y_kurtosis, float *z_kurtosis,
     float *x_accel_peak, float *y_accel_peak, float *z_accel_peak,
-    float *x_disp_p2p, float *y_disp_p2p, float *z_disp_p2p
+    float *x_disp_p2p, float *y_disp_p2p, float *z_disp_p2p,
+    float temperature
 ) {
     float *velocity_x = (float *)malloc(len * sizeof(float));
     float *velocity_y = (float *)malloc(len * sizeof(float));
@@ -220,6 +274,15 @@ void dsp_compute_features(
 
     // === X 轴 ===
     memcpy(buf, accel_x, len * sizeof(float));
+    // 温度漂移补偿：减去当前温度下的零偏
+    if (temp_calib_is_valid()) {
+        float bias_x = temp_calib_get_x_bias(temperature);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] -= bias_x;
+        }
+    }
+    // 3σ 离群值剔除（保护积分不发散）
+    reject_outliers_3sigma(buf, len);
     remove_mean(buf, len);  // 预减均值：去除重力 DC 分量，减少 HPF 阶跃瞬态
     dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
     *x_accel_peak = dsp_calc_peak(buf, len);           // 加速度峰值 (g)
@@ -240,6 +303,15 @@ void dsp_compute_features(
 
     // === Y 轴 ===
     memcpy(buf, accel_y, len * sizeof(float));
+    // 温度漂移补偿：减去当前温度下的零偏
+    if (temp_calib_is_valid()) {
+        float bias_y = temp_calib_get_y_bias(temperature);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] -= bias_y;
+        }
+    }
+    // 3σ 离群值剔除（保护积分不发散）
+    reject_outliers_3sigma(buf, len);
     remove_mean(buf, len);  // 预减均值：去除重力 DC 分量，减少 HPF 阶跃瞬态
     dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
     *y_accel_peak = dsp_calc_peak(buf, len);
@@ -257,6 +329,15 @@ void dsp_compute_features(
 
     // === Z 轴 ===
     memcpy(buf, accel_z, len * sizeof(float));
+    // 温度漂移补偿：减去当前温度下的零偏
+    if (temp_calib_is_valid()) {
+        float bias_z = temp_calib_get_z_bias(temperature);
+        for (size_t i = 0; i < len; i++) {
+            buf[i] -= bias_z;
+        }
+    }
+    // 3σ 离群值剔除（保护积分不发散）
+    reject_outliers_3sigma(buf, len);
     remove_mean(buf, len);  // 预减均值：去除重力 DC 分量，减少 HPF 阶跃瞬态（关键修复：Z轴受1g重力影响最大）
     dsp_highpass_filter(buf, len, accel_hp_cutoff, sample_rate);
     *z_accel_peak = dsp_calc_peak(buf, len);
@@ -277,11 +358,12 @@ void dsp_compute_features(
     free(velocity_z);
     free(buf);
 
-    Serial.printf("[%s] v4.1: V=%.2f/%.2f/%.2f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f K=%.2f/%.2f/%.2f\n",
+    Serial.printf("[%s] v5.0: V=%.2f/%.2f/%.2f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f K=%.2f/%.2f/%.2f T=%.1f\n",
                   TAG, *x_velocity, *y_velocity, *z_velocity,
                   *x_accel_peak, *y_accel_peak, *z_accel_peak,
                   *x_disp_p2p, *y_disp_p2p, *z_disp_p2p,
-                  *x_kurtosis, *y_kurtosis, *z_kurtosis);
+                  *x_kurtosis, *y_kurtosis, *z_kurtosis,
+                  temperature);
 }
 
 // =====================================================

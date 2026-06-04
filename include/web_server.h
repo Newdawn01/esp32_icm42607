@@ -96,6 +96,12 @@ bool wifi_is_connected(void);
 void websocket_broadcast_feature(const FeatureReportPacket *packet);
 
 /**
+ * @brief 通过 WebSocket 广播温度数据（独立 JSON 消息）
+ * @param temperature 温度值 (°C)
+ */
+void websocket_broadcast_temp(float temperature);
+
+/**
  * @brief 发送应答包
  * @param status 状态码 (0=成功, 1=失败)
  */

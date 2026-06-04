@@ -25,6 +25,11 @@ typedef struct {
     uint8_t enabled;            // 自适应阈值是否启用 (0/1)
     float vel_multiplier;       // 速度阈值倍数 (默认 2.0)
     float kurt_multiplier;      // 峭度阈值倍数 (默认 1.5)
+    // 温度感知字段
+    float bl_temp;              // 基线学习时的平均温度 (°C)
+    float temp_tolerance;       // 温度容差 (°C)，默认 8.0
+    float temp_min;             // 历史学习温度下限
+    float temp_max;             // 历史学习温度上限
 } BaselineData;
 
 /**
@@ -37,8 +42,9 @@ void baseline_init(void);
  * @param max_velocity 本轮三轴最大速度
  * @param max_kurtosis 本轮三轴最大峭度
  * @param alarm_status 本轮报警状态（仅 NORMAL 时更新基线）
+ * @param temperature 本轮采样温度 (°C)，0.0f 表示无效，预留 Task 5 温漂补偿
  */
-void baseline_update(float max_velocity, float max_kurtosis, uint8_t alarm_status);
+void baseline_update(float max_velocity, float max_kurtosis, uint8_t alarm_status, float temperature);
 
 /**
  * @brief 获取自适应速度阈值
@@ -81,5 +87,11 @@ void baseline_set_enabled(bool enabled);
  * @brief 自适应阈值是否启用
  */
 bool baseline_is_enabled(void);
+
+/**
+ * @brief 获取最近一次采样温度 (°C)
+ * @return 温度值，0.0f 表示未采集或无效
+ */
+float baseline_get_last_temperature(void);
 
 #endif // BASELINE_MANAGER_H

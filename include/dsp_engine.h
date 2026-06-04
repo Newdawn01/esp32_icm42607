@@ -1,13 +1,15 @@
 /**
  * @file dsp_engine.h
  * @brief 数字信号处理引擎头文件
- * @version 2.0
+ * @version 5.0
  *
  * 功能：
  * - 速度有效值 (RMS) 计算
  * - 峭度 (Kurtosis) 计算
  * - 高通滤波
  * - 时域积分（加速度→速度）
+ * - 温度漂移补偿
+ * - 3σ 离群值剔除
  */
 
 #ifndef DSP_ENGINE_H
@@ -85,6 +87,7 @@ void dsp_integrate_accel_to_velocity(const float *accel, float *velocity, size_t
  * @param[out] x_disp_p2p X轴位移峰峰值 (μm)
  * @param[out] y_disp_p2p Y轴位移峰峰值 (μm)
  * @param[out] z_disp_p2p Z轴位移峰峰值 (μm)
+ * @param temperature 当前采样帧温度 (°C)，暂不做温补（Task 3 预留）
  */
 void dsp_compute_features(
     const float *accel_x, const float *accel_y, const float *accel_z,
@@ -92,7 +95,8 @@ void dsp_compute_features(
     float *x_velocity, float *y_velocity, float *z_velocity,
     float *x_kurtosis, float *y_kurtosis, float *z_kurtosis,
     float *x_accel_peak, float *y_accel_peak, float *z_accel_peak,
-    float *x_disp_p2p, float *y_disp_p2p, float *z_disp_p2p
+    float *x_disp_p2p, float *y_disp_p2p, float *z_disp_p2p,
+    float temperature
 );
 
 /**

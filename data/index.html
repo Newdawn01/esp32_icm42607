@@ -80,6 +80,7 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
 .device-card .dev-ip{font-size:12px;color:#999;margin-top:2px}
 .device-card .dev-status{font-size:12px;padding:3px 10px;border-radius:12px;background:#e8f5e9;color:#28a745;font-weight:500}
 .device-card .dev-status.offline{background:#fbe9e7;color:#dc3545}
+.card-temp{font-size:0.75rem;color:#0066cc;opacity:0.8;margin-top:4px}
 .alarm-bar{height:4px;border-radius:2px;margin-bottom:16px;background:#e8ecf1;transition:.3s}
 .alarm-bar.warn{background:#ff9800}
 .alarm-bar.critical{background:#dc3545;animation:alarmPulse .8s infinite}
@@ -346,6 +347,27 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
           <div style="font-size:11px;color:#bbb;margin-top:4px">接口: GET /api/waveform?axis=&ms=</div>
         </div>
       </div>
+    </div>
+    <!-- 温度与校准 -->
+    <div class="detail-section" style="margin-top:24px;margin-bottom:20px">
+      <h3 style="font-size:16px;font-weight:600;color:#1a1a2e;margin-bottom:12px">温度与校准</h3>
+      <div class="detail-row" style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #f0f0f0">
+        <span style="color:#666">当前温度:</span>
+        <span id="detail-temp" style="font-weight:500">--°C</span>
+      </div>
+      <div class="detail-row" style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #f0f0f0">
+        <span style="color:#666">校准状态:</span>
+        <span id="detail-calib-state" style="font-weight:500">未校准</span>
+      </div>
+      <div class="detail-row" style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #f0f0f0">
+        <span style="color:#666">校准温度:</span>
+        <span id="detail-calib-temp" style="font-weight:500">--°C</span>
+      </div>
+      <div class="detail-row" style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #f0f0f0">
+        <span style="color:#666">温漂系数 k1:</span>
+        <span id="detail-calib-k1" style="font-weight:500">--</span>
+      </div>
+      <button onclick="resetCalibration(currentDetailIP)" class="btn primary" style="margin-top:12px">重新校准</button>
     </div>
   </div>
 </div>
@@ -915,7 +937,10 @@ function addDeviceCard(ip, name, addr, offline) {
         <div class="dev-ip">${ip}</div>
         <div class="dev-time" id="dtime-${sid}">--</div>
       </div>
-      <div class="dev-status${offline?' offline':''}" id="dst-${sid}">${offline?'● 离线':'● 在线'}</div>
+      <div style="text-align:right">
+        <div class="dev-status${offline?' offline':''}" id="dst-${sid}">${offline?'● 离线':'● 在线'}</div>
+        <div class="card-temp" id="temp-${sid}">--°C</div>
+      </div>
     </div>
     <div class="metric-row">
       <div class="metric-item"><div class="label">综合速度</div><div class="value" id="mvf-${sid}">--</div><div class="unit">mm/s</div></div>
@@ -942,6 +967,27 @@ function startLiveWS(ip, name) {
     try { ws.send(JSON.stringify({epoch_time: Math.floor(Date.now()/1000)})); } catch(e) {}
   };
   ws.onmessage = (e) => {
+    // 处理 JSON 消息（温度推送等）
+    if (typeof e.data === 'string') {
+        try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === 'temp' && msg.value !== undefined) {
+                // 更新温度显示
+                const s = ip.replace(/\./g,'-');
+                const tempEl = document.getElementById('temp-'+s);
+                if (tempEl) tempEl.textContent = msg.value.toFixed(1) + '°C';
+                // 存储到设备状态
+                if (DEVICES[ip]) DEVICES[ip].temperature = msg.value;
+                // 如果当前详情页是这个设备，更新详情页温度
+                if (currentDetailIP === ip) {
+                    const detailTemp = document.getElementById('detail-temp');
+                    if (detailTemp) detailTemp.textContent = msg.value.toFixed(1) + '°C';
+                }
+            }
+        } catch(err) {}
+        return;
+    }
+
     if (!(e.data instanceof ArrayBuffer) || e.data.byteLength < 29) return;
     const dv = new DataView(e.data);
     if (dv.getUint32(0,true) !== 0x5549A54D) return;
@@ -1086,6 +1132,44 @@ function openDetail(ip, name) {
   // DEV 模式：mockWS 已生成历史数据，直接显示
   if (DEV && HISTORY[ip]) updateHistoryInfo(ip);
   renderChart();
+  // 获取校准状态
+  fetchCalibStatus(ip);
+}
+
+async function fetchCalibStatus(ip) {
+  try {
+    const resp = await fetch(`http://${ip}/api/calib`, { signal: AbortSignal.timeout(3000) });
+    const data = await resp.json();
+    // 更新详情页校准状态显示
+    const stateEl = document.getElementById('detail-calib-state');
+    const tempEl = document.getElementById('detail-calib-temp');
+    const k1El = document.getElementById('detail-calib-k1');
+    
+    if (stateEl) {
+      stateEl.textContent = data.state === 'DONE' ? '已完成' : 
+          data.state === 'RUNNING' ? '校准中...' : 
+          data.state === 'FAILED' ? '失败' : '未校准';
+    }
+    if (tempEl) {
+      tempEl.textContent = data.T_ref ? data.T_ref.toFixed(1) + '°C' : '--';
+    }
+    if (k1El) {
+      k1El.textContent = data.k1_x ? data.k1_x.toFixed(5) + ' g/°C' : '--';
+    }
+  } catch(err) {
+    console.error('获取校准状态失败:', err);
+  }
+}
+
+async function resetCalibration(ip) {
+  if (!confirm('确定要重新校准吗？设备将停止当前测量并重新校准。')) return;
+  try {
+    await fetch(`http://${ip}/api/calib/reset`, { method: 'POST', signal: AbortSignal.timeout(3000) });
+    alert('校准已重置，设备将自动开始重新校准');
+    fetchCalibStatus(ip);  // 刷新校准状态
+  } catch(err) {
+    alert('重置失败: ' + err.message);
+  }
 }
 
 function updateDetailValues(ip) {

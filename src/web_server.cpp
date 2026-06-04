@@ -9,6 +9,7 @@
 #include "config_manager.h"
 #include "storage_manager.h"
 #include "baseline_manager.h"
+#include "temp_calib_manager.h"
 #include "time_sync.h"
 #include "auto_version.h"
 #include <WiFi.h>
@@ -117,7 +118,7 @@ static void handle_get_history(AsyncWebServerRequest *request) {
     response->addHeader("Access-Control-Allow-Origin", "*");
 
     // CSV 头
-    response->print("timestamp,x_velocity,x_kurtosis,x_accel_peak,x_disp_p2p,y_velocity,y_kurtosis,y_accel_peak,y_disp_p2p,z_velocity,z_kurtosis,z_accel_peak,z_disp_p2p,alarm_status\n");
+    response->print("timestamp,x_velocity,x_kurtosis,x_accel_peak,x_disp_p2p,y_velocity,y_kurtosis,y_accel_peak,y_disp_p2p,z_velocity,z_kurtosis,z_accel_peak,z_disp_p2p,alarm_status,temperature\n");
 
     // 计算需要读取的天数（每分钟一条，每天约 1440 条）
     int max_days = (hours + 23) / 24;  // 向上取整
@@ -240,6 +241,11 @@ static void handle_get_status(AsyncWebServerRequest *request) {
     // 基线状态
     doc["baseline_valid"] = baseline_is_valid();
     doc["baseline_samples"] = baseline_get_data()->samples;
+    doc["baseline_velocity"] = baseline_get_data()->bl_velocity;
+    doc["baseline_kurtosis"] = baseline_get_data()->bl_kurtosis;
+
+    // 传感器温度（最近一次采样温度）
+    doc["temperature"] = baseline_get_last_temperature();
 
     // 存储状态
     size_t total_kb, used_kb;
@@ -729,6 +735,62 @@ void web_server_start(void) {
         [](AsyncWebServerRequest *request) {},
         NULL,
         handle_baseline_multiplier);
+
+    // 温度校准 API
+    server->on("/api/calib", HTTP_GET, [](AsyncWebServerRequest *request) {
+        const TempCalibData *cd = temp_calib_get_data();
+        TempCalibState state = temp_calib_get_state();
+        uint16_t valid_frames, total_frames;
+        uint8_t retry_count;
+        temp_calib_get_progress(&valid_frames, &total_frames, &retry_count);
+
+        JsonDocument doc;
+        // 状态信息
+        switch (state) {
+            case TEMP_CALIB_IDLE:    doc["state"] = "idle"; break;
+            case TEMP_CALIB_RUNNING: doc["state"] = "running"; break;
+            case TEMP_CALIB_DONE:    doc["state"] = "done"; break;
+            case TEMP_CALIB_FAILED:  doc["state"] = "failed"; break;
+        }
+        doc["valid"] = cd->valid;
+        doc["progress_frames"] = valid_frames;
+        doc["target_frames"] = total_frames;
+        doc["retry_count"] = retry_count;
+
+        // 校准系数
+        doc["bias_base_x"] = cd->bias_base_x;
+        doc["bias_base_y"] = cd->bias_base_y;
+        doc["bias_base_z"] = cd->bias_base_z;
+        doc["k1_x"] = cd->k1_x;
+        doc["k1_y"] = cd->k1_y;
+        doc["k1_z"] = cd->k1_z;
+        doc["k2_x"] = cd->k2_x;
+        doc["k2_y"] = cd->k2_y;
+        doc["k2_z"] = cd->k2_z;
+        doc["T_ref"] = cd->T_ref;
+        doc["learn_count"] = cd->learn_count;
+
+        // 当前温度下的补偿值
+        float last_temp = baseline_get_last_temperature();
+        if (cd->valid && last_temp != 0.0f) {
+            doc["current_bias_x"] = temp_calib_get_x_bias(last_temp);
+            doc["current_bias_y"] = temp_calib_get_y_bias(last_temp);
+            doc["current_bias_z"] = temp_calib_get_z_bias(last_temp);
+            doc["current_temp"] = last_temp;
+        }
+
+        String resp;
+        serializeJson(doc, resp);
+        request->send(200, "application/json", resp);
+    });
+
+    server->on("/api/calib/reset", HTTP_POST, [](AsyncWebServerRequest *request) {
+        temp_calib_reset();
+        // 自动触发重新校准
+        temp_calib_start();
+        request->send(200, "application/json", "{\"status\":\"ok\",\"action\":\"recalibrating\"}");
+    });
+
     server->on("/api/wifi", HTTP_GET, [](AsyncWebServerRequest *request) {
         Serial.printf("[%s] GET /api/wifi called\n", TAG);
         if (!request->hasParam("ssid")) {
@@ -907,14 +969,20 @@ void web_server_stop(void) {
 }
 
 void mdns_start(void) {
-    if (!MDNS.begin("vibe-sensor")) {
+    // 动态生成 mDNS 名称：sensor-XXYY（MAC 地址后 4 位，确保唯一）
+    char mdns_name[32];
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    snprintf(mdns_name, sizeof(mdns_name), "sensor-%02X%02X", mac[4], mac[5]);
+
+    if (!MDNS.begin(mdns_name)) {
         Serial.printf("[%s] mDNS 启动失败\n", TAG);
         return;
     }
 
     // 添加服务
     MDNS.addService(MDNS_SERVICE_NAME, MDNS_SERVICE_PROTO, MDNS_SERVICE_PORT);
-    Serial.printf("[%s] mDNS 服务已启动: %s.local\n", TAG, "vibe-sensor");
+    Serial.printf("[%s] mDNS 服务已启动: %s.local\n", TAG, mdns_name);
 }
 
 void mdns_stop(void) {
@@ -977,6 +1045,15 @@ bool wifi_is_connected(void) {
 void websocket_broadcast_feature(const FeatureReportPacket *packet) {
     if (ws) {
         ws->binaryAll((uint8_t *)packet, sizeof(FeatureReportPacket));
+    }
+}
+
+void websocket_broadcast_temp(float temperature) {
+    if (ws) {
+        char temp_json[64];
+        snprintf(temp_json, sizeof(temp_json),
+                 "{\"type\":\"temp\",\"value\":%.1f}", temperature);
+        ws->textAll(temp_json);
     }
 }
 

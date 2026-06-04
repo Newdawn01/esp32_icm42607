@@ -53,12 +53,13 @@ bool storage_write_csv_row(const CSVDataRow *row) {
     }
 
     char line[256];
-    snprintf(line, sizeof(line), "%s,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,%d\n",
+    snprintf(line, sizeof(line), "%s,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,%d,%.1f\n",
              row->timestamp,
              row->x_velocity, row->x_kurtosis, row->x_accel_peak, row->x_disp_p2p,
              row->y_velocity, row->y_kurtosis, row->y_accel_peak, row->y_disp_p2p,
              row->z_velocity, row->z_kurtosis, row->z_accel_peak, row->z_disp_p2p,
-             row->alarm_status);
+             row->alarm_status,
+             row->temperature);
 
     file.print(line);
     file.close();
@@ -98,7 +99,7 @@ size_t storage_read_all_history(char *buffer, size_t max_len) {
     buffer[0] = '\0';
 
     // CSV 头部
-    const char *header = "timestamp,x_velocity,x_kurtosis,x_accel_peak,x_disp_p2p,y_velocity,y_kurtosis,y_accel_peak,y_disp_p2p,z_velocity,z_kurtosis,z_accel_peak,z_disp_p2p,alarm_status\n";
+    const char *header = "timestamp,x_velocity,x_kurtosis,x_accel_peak,x_disp_p2p,y_velocity,y_kurtosis,y_accel_peak,y_disp_p2p,z_velocity,z_kurtosis,z_accel_peak,z_disp_p2p,alarm_status,temperature\n";
     size_t header_len = strlen(header);
     if (header_len < max_len) {
         strcat(buffer, header);

@@ -18,6 +18,8 @@
 #include "web_server.h"
 #include "dsp_engine.h"
 #include "baseline_manager.h"
+#include "temp_calib_manager.h"
+#include "output_filter.h"
 #include "auto_version.h"
 
 // =====================================================
@@ -186,6 +188,9 @@ void web_task(void *pvParameters) {
     unsigned long last_interval_ms = millis(); // 上次采样间隔计时
     bool sampling_done_this_cycle = false;    // 本周期是否已完成采样
 
+    // 初始化输出滤波器
+    output_filter_init();
+    
     Serial.println("[WEB] Web task started on Core 0 (periodic scheduler)");
 
     while (1) {
@@ -236,6 +241,11 @@ void web_task(void *pvParameters) {
             // 唤醒传感器
             sensor_wakeup();
             delay(10);  // 等待传感器稳定
+
+            // 首次启动温度校准（IDLE 状态时自动触发）
+            if (temp_calib_get_state() == TEMP_CALIB_IDLE) {
+                temp_calib_start();
+            }
 
             // 清空 FIFO
             sensor_write_reg(ICM42607_REG_FIFO_CONFIG1,
@@ -301,22 +311,83 @@ void web_task(void *pvParameters) {
                 Serial.printf("[WEB] 采样完成，%lu samples，开始 DSP 计算\n", g_sample_buffer_size);
                 Serial.printf("[WEB] 下次采样将在 %d 分钟后\n", g_config.sample_interval_min);
 
+                // 读取温度（采样完成后传感器仍在活跃状态）
+                float temperature = sensor_read_temp();
+                // 合理性检查：ICM-42607-P 温度范围 -40°C ~ +85°C
+                if (temperature < -40.0f || temperature > 85.0f || isnan(temperature)) {
+                    Serial.printf("[WEB] 温度值异常 %.1f°C，置为 0.0f\n", temperature);
+                    temperature = 0.0f;
+                }
+
+                // === 温度校准：喂入帧数据 ===
+                // 计算本帧加速度均值和标准差（用于校准振动检测）
+                float frame_mean_x = 0.0f, frame_mean_y = 0.0f, frame_mean_z = 0.0f;
+                float frame_var = 0.0f;
+                for (uint32_t i = 0; i < g_sample_buffer_size; i++) {
+                    frame_mean_x += accel_x[i];
+                    frame_mean_y += accel_y[i];
+                    frame_mean_z += accel_z[i];
+                }
+                frame_mean_x /= (float)g_sample_buffer_size;
+                frame_mean_y /= (float)g_sample_buffer_size;
+                frame_mean_z /= (float)g_sample_buffer_size;
+                // 三轴合并标准差（用于振动检测）
+                for (uint32_t i = 0; i < g_sample_buffer_size; i++) {
+                    float dx = accel_x[i] - frame_mean_x;
+                    float dy = accel_y[i] - frame_mean_y;
+                    float dz = accel_z[i] - frame_mean_z;
+                    frame_var += (dx*dx + dy*dy + dz*dz);
+                }
+                float frame_std = sqrtf(frame_var / ((float)g_sample_buffer_size * 3.0f));
+
+                // 喂入校准管理器（状态机内部判断是否在校准中）
+                temp_calib_feed_frame(frame_mean_x, frame_mean_y, frame_mean_z,
+                                      frame_std, temperature);
+
                 float vx, vy, vz, kx, ky, kz;
                 float axp, ayp, azp, dpx, dpy, dpz;
                 dsp_compute_features(accel_x, accel_y, accel_z,
                                    g_sample_buffer_size, g_sample_rate,
                                    &vx, &vy, &vz, &kx, &ky, &kz,
-                                   &axp, &ayp, &azp, &dpx, &dpy, &dpz);
+                                   &axp, &ayp, &azp, &dpx, &dpy, &dpz,
+                                   temperature);
 
-                // 先用固定阈值判断（用于基线学习决策）
-                uint8_t alarm = dsp_evaluate_alarm(vx, vy, vz, kx, ky, kz,
-                                                 g_config.velocity_threshold,
-                                                 g_config.kurtosis_threshold);
+                // 输出滤波（EMA + 中值 + 时间平均 + 报警延迟）
+                float filtered_vx, filtered_vy, filtered_vz;
+                float filtered_kx, filtered_ky, filtered_kz;
+                float filtered_axp, filtered_ayp, filtered_azp;
+                float filtered_dpx, filtered_dpy, filtered_dpz;
+                uint8_t alarm = output_filter_process(vx, vy, vz, kx, ky, kz,
+                                                    axp, ayp, azp, dpx, dpy, dpz,
+                                                    &filtered_vx, &filtered_vy, &filtered_vz,
+                                                    &filtered_kx, &filtered_ky, &filtered_kz,
+                                                    &filtered_axp, &filtered_ayp, &filtered_azp,
+                                                    &filtered_dpx, &filtered_dpy, &filtered_dpz,
+                                                    g_config.velocity_threshold,
+                                                    g_config.kurtosis_threshold);
+                
+                // 使用滤波后的值
+                vx = filtered_vx;
+                vy = filtered_vy;
+                vz = filtered_vz;
+                kx = filtered_kx;
+                ky = filtered_ky;
+                kz = filtered_kz;
+                axp = filtered_axp;
+                ayp = filtered_ayp;
+                azp = filtered_azp;
+                dpx = filtered_dpx;
+                dpy = filtered_dpy;
+                dpz = filtered_dpz;
 
                 // 基线追踪：仅在正常状态下学习
                 float max_v = fmaxf(fmaxf(vx, vy), vz);
                 float max_k = fmaxf(fmaxf(kx, ky), kz);
-                baseline_update(max_v, max_k, alarm);
+                baseline_update(max_v, max_k, alarm, temperature);
+
+                // 温度校准在线学习：根据观测数据微调温漂系数
+                temp_calib_learn(frame_mean_x, frame_mean_y, frame_mean_z,
+                                 temperature, alarm);
 
                 // 如果自适应阈值已启用且基线已生效，用自适应阈值重新判断
                 if (baseline_is_enabled() && baseline_is_valid()) {
@@ -346,6 +417,9 @@ void web_task(void *pvParameters) {
                 report.z_disp_p2p = dpz;
                 websocket_broadcast_feature(&report);
 
+                // 温度独立 JSON 推送（不在 53 字节二进制包内）
+                websocket_broadcast_temp(temperature);
+
                 // 写 CSV 历史记录
                 CSVDataRow row;
                 storage_get_timestamp(row.timestamp);
@@ -362,10 +436,11 @@ void web_task(void *pvParameters) {
                 row.z_accel_peak = azp;
                 row.z_disp_p2p = dpz;
                 row.alarm_status = alarm;
+                row.temperature = temperature;
                 storage_write_csv_row(&row);
 
-                Serial.printf("[WEB] 广播+CSV: V=%.2f/%.2f/%.2f K=%.1f/%.1f/%.1f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f alarm=%d\n",
-                              vx, vy, vz, kx, ky, kz, axp, ayp, azp, dpx, dpy, dpz, alarm);
+                Serial.printf("[WEB] 广播+CSV: V=%.2f/%.2f/%.2f K=%.1f/%.1f/%.1f Ap=%.3f/%.3f/%.3f Dp=%.1f/%.1f/%.1f alarm=%d T=%.1f\n",
+                              vx, vy, vz, kx, ky, kz, axp, ayp, azp, dpx, dpy, dpz, alarm, temperature);
             }
         }
 
@@ -471,6 +546,11 @@ void setup() {
     Serial.println("[1.5] baseline_init...");
     baseline_init();
     Serial.println("[1.5] DONE");
+
+    // Step 1.6: Temperature Calibration
+    Serial.println("[1.6] temp_calib_init...");
+    temp_calib_init();
+    Serial.println("[1.6] DONE");
 
     // Step 2: Storage
     Serial.println("[2] storage_init...");
