@@ -1052,7 +1052,10 @@ async function fetchHistory(ip, hours) {
       ap.push([xap,yap,zap]); dp.push([xdp,ydp,zdp]);
       raw.push({ t:c[0], alarm });
     }
-    return { time, v, k, ap, dp, raw };
+    // 按时间戳升序排序（CSV 文件按日期降序输出，需要重新排序）
+    const indices = time.map((_, i) => i).sort((a, b) => time[a] - time[b]);
+    const sortArr = (arr) => indices.map(i => arr[i]);
+    return { time: sortArr(time), v: sortArr(v), k: sortArr(k), ap: sortArr(ap), dp: sortArr(dp), raw: sortArr(raw) };
   } catch(e) { return null; }
 }
 
@@ -1066,6 +1069,12 @@ function openDetail(ip, name) {
   document.getElementById('detailIP').textContent = ip;
   document.getElementById('detailConn').textContent = '● 实时';
   document.getElementById('detailConn').className = 'conn-status online';
+
+  // 重置波形区域（避免不同传感器共用 canvas 导致波形重叠）
+  const wfCanvas = document.getElementById('wfCanvas');
+  const wfStatus = document.getElementById('wfStatus');
+  if (wfCanvas) { wfCanvas.style.display = 'none'; wfCanvas.width = 0; wfCanvas.height = 0; }
+  if (wfStatus) { wfStatus.style.display = ''; wfStatus.querySelector('div:last-child').textContent = '点击「采集波形」获取原始加速度时域数据'; }
 
   if (chartInst) chartInst.destroy();
   chartInst = new SimpleChart(document.getElementById('chart'));
@@ -1229,7 +1238,23 @@ async function collectWaveform() {
           + 0.03 * (Math.random() - 0.5);
       }
     } else {
-      const resp = await fetch('http://'+ip+'/api/waveform?axis='+axis+'&ms='+ms, { signal: AbortSignal.timeout(10000) });
+      // 波形采集：最多重试 3 次（目标传感器可能正在采样中）
+      let resp, retries = 0;
+      while (retries < 3) {
+        resp = await fetch('http://'+ip+'/api/waveform?axis='+axis+'&ms='+ms, { signal: AbortSignal.timeout(15000) });
+        if (resp.status === 503) {
+          retries++;
+          if (retries < 3) {
+            // 更新状态提示
+            const statusDivs = status.querySelectorAll('div');
+            if (statusDivs[1]) statusDivs[1].textContent = '传感器采样中，等待重试 ('+retries+'/3)...';
+            await new Promise(r => setTimeout(r, 3000));
+            continue;
+          }
+        }
+        break;
+      }
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const buf = await resp.arrayBuffer();
       const dv = new DataView(buf);
       const n = dv.getUint32(0, true);

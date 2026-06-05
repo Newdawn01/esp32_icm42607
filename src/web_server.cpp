@@ -115,7 +115,6 @@ static void handle_get_history(AsyncWebServerRequest *request) {
     // 流式传输历史数据，避免大缓冲区
     AsyncResponseStream *response = request->beginResponseStream("text/csv");
     response->addHeader("Cache-Control", "no-cache");
-    response->addHeader("Access-Control-Allow-Origin", "*");
 
     // CSV 头
     response->print("timestamp,x_velocity,x_kurtosis,x_accel_peak,x_disp_p2p,y_velocity,y_kurtosis,y_accel_peak,y_disp_p2p,z_velocity,z_kurtosis,z_accel_peak,z_disp_p2p,alarm_status,temperature\n");
@@ -639,7 +638,6 @@ static void handle_get_waveform(AsyncWebServerRequest *request) {
 
     // 发送二进制响应
     AsyncWebServerResponse *response = request->beginResponse_P(200, "application/octet-stream", buf, buf_size);
-    response->addHeader("Access-Control-Allow-Origin", "*");
     request->send(response);
     free(buf);
 }
