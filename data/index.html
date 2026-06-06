@@ -491,6 +491,30 @@ header .sub{font-size:12px;color:#999;margin-top:2px}
 const DEV = typeof DEV_MODE !== 'undefined' && DEV_MODE;
 if (DEV) document.getElementById('devModeLabel').textContent = '⚡ 开发模式';
 
+// ============= 网关模式检测 =============
+// 当通过网关访问时，URL 参数包含 gateway=true&sensorIP=xxx
+// 所有 API 请求都使用 sensorIP 而不是 location.hostname
+const urlParams = new URLSearchParams(window.location.search);
+const GATEWAY_MODE = urlParams.get('gateway') === 'true';
+const SENSOR_IP = urlParams.get('sensorIP') || '';
+const BASE_URL = GATEWAY_MODE ? `http://${SENSOR_IP}` : '';
+
+// 重写 fetch 函数，自动使用正确的 IP
+const originalFetch = window.fetch;
+window.fetch = function(url, options) {
+    if (GATEWAY_MODE && typeof url === 'string') {
+        // 如果是相对路径，添加传感器 IP
+        if (url.startsWith('/')) {
+            url = BASE_URL + url;
+        }
+        // 如果是直接调用本传感器的 IP，改为使用网关代理
+        else if (url.startsWith('http://' + SENSOR_IP + '/')) {
+            url = url.replace('http://' + SENSOR_IP, BASE_URL);
+        }
+    }
+    return originalFetch(url, options);
+};
+
 // ============= State =============
 const DEVICES = {};
 const HISTORY = {};
@@ -694,7 +718,9 @@ function removeDevice(ip) {
 
 // ============= localStorage =============
 function saveDevicesToCache() {
-  const list = Object.values(DEVICES).map(d => ({ ip: d.ip, name: d.name, addr: d.addr }));
+  // 只缓存非本机设备（用户手动添加/扫描发现的其他传感器）
+  // 本机设备每次由自检测实时识别，不应缓存
+  const list = Object.values(DEVICES).filter(d => !d.self).map(d => ({ ip: d.ip, name: d.name, addr: d.addr }));
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch(e) {}
 }
 function loadDevicesFromCache() {
@@ -718,6 +744,19 @@ if (!DEV) {
         const deviceIP = (d.ip && d.ip !== '0.0.0.0') ? d.ip : location.hostname;
         const isAPMode = d.ip === '0.0.0.0';
 
+        // 网关模式：直接打开详情页，跳过仪表盘
+        if (GATEWAY_MODE) {
+          document.querySelector('header').style.display = 'none';
+          document.querySelector('.status-bar').style.display = 'none';
+          document.querySelector('.manual-add-panel').style.display = 'none';
+          document.querySelector('main').style.display = 'none';
+          // 禁用扫描按钮（网关已负责扫描）
+          document.getElementById('scanBtn').disabled = true;
+          document.getElementById('scanBtn').textContent = '网关模式';
+          openDetail(SENSOR_IP, '振动传感器-' + String(d.device_addr).padStart(2, '0'));
+          return;
+        }
+
         // 命名规则：通过 IP 进入 → 标"本机"；通过 .local 进入 → 不标"本机"
         const savedName = loadDeviceName(deviceIP);
         const suffix = isDirectIP ? ' (本机)' : '';
@@ -732,6 +771,12 @@ if (!DEV) {
         addDeviceCard(deviceIP, name, d.device_addr);
         DEVICES[deviceIP] = { name, addr: d.device_addr, ip: deviceIP, self: isDirectIP };
         startLiveWS(deviceIP, name);
+        // 自检测完成后，清理缓存中与本机 device_addr 冲突的旧条目
+        try {
+          const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]');
+          const filtered = cached.filter(c => c.addr !== d.device_addr);
+          if (filtered.length !== cached.length) localStorage.setItem(CACHE_KEY, JSON.stringify(filtered));
+        } catch(e) {}
         document.getElementById('foundCount').textContent = '1';
         if (isAPMode) {
           document.getElementById('devCount').textContent = 'AP 模式 — 仅可访问本机传感器';
@@ -953,7 +998,9 @@ function addDeviceCard(ip, name, addr, offline) {
 
 // ============= WebSocket (Live) =============
 function startLiveWS(ip, name) {
-  const ws = new WebSocket('ws://'+ip+'/ws');
+  // 网关模式：通过网关代理 WebSocket
+  const wsUrl = GATEWAY_MODE ? `ws://${location.host}/ws` : `ws://${ip}/ws`;
+  const ws = new WebSocket(wsUrl);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     // 移除离线状态
@@ -1088,7 +1135,9 @@ function openDetail(ip, name) {
   // 非 DEV 模式：建立详情 WS + 拉取历史
   if (!DEV) {
     if (detailWS) detailWS.close();
-    detailWS = new WebSocket('ws://'+ip+'/ws');
+    // 网关模式：通过网关代理 WebSocket
+    const wsUrl = GATEWAY_MODE ? `ws://${location.host}/ws` : `ws://${ip}/ws`;
+    detailWS = new WebSocket(wsUrl);
     detailWS.binaryType = 'arraybuffer';
     detailWS.onopen = () => { try { detailWS.send('TIME:' + Math.floor(Date.now()/1000)); } catch(e) {} };
     detailWS.onmessage = (e) => {
@@ -1936,7 +1985,10 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('devCount').textContent = '已缓存 '+saved.length+' 个设备，正在重连...';
     const e = document.getElementById('emptyState'); if (e) e.remove();
   }
-  setTimeout(scanNetwork, 500);
+  // 网关模式下不自动扫描（网关已负责扫描）
+  if (!GATEWAY_MODE) {
+    setTimeout(scanNetwork, 500);
+  }
 });
 </script>
 </body>

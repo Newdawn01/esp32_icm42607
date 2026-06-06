@@ -26,6 +26,9 @@ extern volatile bool g_sampling_active;
 
 static const char *TAG = "WEB";
 
+// 配网完成标志：首次连接 WiFi 后显示"配置完成"页面
+static bool g_setup_complete = false;
+
 // Web 服务器实例
 static AsyncWebServer *server = NULL;
 static AsyncWebSocket *ws = NULL;
@@ -541,6 +544,9 @@ bool network_init(void) {
         // 尝试 NTP 同步
         time_sync_ntp();
 
+        // 标记首次连接，显示"配置完成"页面
+        g_setup_complete = false;
+
         return true;
     } else {
         Serial.printf("[%s] WiFi 连接超时，进入 AP 模式\n", TAG);
@@ -852,16 +858,17 @@ void web_server_start(void) {
     <div id="status"></div>
     <div id="result" style="display:none;">
         <div class="step"><b>提交后请按以下步骤判断结果：</b><br>
-        1. 等待约 30-45 秒<br>
+        1. 等待约 30 秒<br>
         2. 如果 <b>热点消失</b> → <span style="color:green;">连接成功</span>，传感器已加入你家 WiFi<br>
         3. 如果 <b>热点重新出现</b> → <span style="color:red;">连接失败</span>，检查密码或 WiFi 是否为 2.4GHz<br>
-        4. 设备 LED 闪烁: <b>慢闪(1s)</b>=已连网, <b>快闪(200ms)</b>=AP等待配网</div>
-        <div class="ok">连接成功后，在上位机软件输入传感器 IP 即可接收数据（IP 可从串口输出查看）</div>
+        4. 连接成功后，在浏览器访问 <b>http://传感器IP</b> 即可看到配置完成页面<br>
+        5. IP 地址可在路由器管理页面（通常 192.168.1.1）的"已连接设备"中找到</div>
     </div>
     <script>
         const btn = document.getElementById('btn');
         const statusDiv = document.getElementById('status');
         const resultDiv = document.getElementById('result');
+        const apName = ')" + String(ap_ssid) + R"(';
         document.getElementById('wifiForm').onsubmit = async (e) => {
             e.preventDefault();
             const ssid = document.getElementById('ssid').value;
@@ -877,7 +884,7 @@ void web_server_start(void) {
                 const res = await fetch(url);
                 if (res.ok) {
                     statusDiv.className = 'ok';
-                    statusDiv.textContent = '配置已保存！设备正在重启连接 WiFi，请等待约30秒...';
+                    statusDiv.textContent = '配置已保存！设备正在重启连接 WiFi...';
                     statusDiv.style.display = 'block';
                 }
             } catch (err) {
@@ -938,6 +945,55 @@ void web_server_start(void) {
 
     // 根路径明确处理
     server->on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
+        // 首次连接 WiFi 后，显示"配置完成"页面
+        if (!g_setup_complete) {
+            g_setup_complete = true;  // 只显示一次，之后恢复正常
+            String ip = WiFi.localIP().toString();
+            uint8_t mac[6];
+            WiFi.macAddress(mac);
+            char apName[32];
+            snprintf(apName, sizeof(apName), "sensor-%02X%02X", mac[4], mac[5]);
+
+            String html = R"(
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>配置完成</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 500px; margin: 60px auto; padding: 20px; background: #f5f5f5; text-align: center; }
+        .card { background: white; border-radius: 12px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .success { color: #28a745; font-size: 24px; margin-bottom: 20px; }
+        .ip-box { background: #e8f5e9; border: 2px solid #28a745; border-radius: 8px; padding: 15px; margin: 20px 0; font-size: 18px; }
+        .ip { font-weight: bold; color: #155724; font-size: 24px; }
+        .link { display: inline-block; margin-top: 20px; padding: 12px 24px; background: #28a745; color: white; text-decoration: none; border-radius: 8px; font-size: 16px; }
+        .link:hover { background: #218838; }
+        .tip { margin-top: 20px; font-size: 13px; color: #666; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="success">✅ 配网成功！</div>
+        <p>传感器已连接到你的 WiFi 网络</p>
+        <div class="ip-box">
+            <div>IP 地址</div>
+            <div class="ip">)" + ip + R"(</div>
+        </div>
+        <a href="http://)" + ip + R"(" class="link">访问传感器控制面板</a>
+        <div class="tip">
+            <p>设备名称：<b>)" + String(apName) + R"(</b></p>
+            <p>请收藏此地址，以后可通过此 IP 访问传感器</p>
+        </div>
+    </div>
+</body>
+</html>
+            )";
+            request->send(200, "text/html", html);
+            return;
+        }
+
+        // 正常页面
         if (LittleFS.exists("/index.html")) {
             request->send(LittleFS, "/index.html", "text/html");
         } else {
