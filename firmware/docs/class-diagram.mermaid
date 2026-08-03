@@ -1,0 +1,121 @@
+classDiagram
+    class TempCalibData {
+        <<struct>>
+        +float bias_x : 上电校准零偏X (g)
+        +float bias_y : 上电校准零偏Y (g)
+        +float bias_z : 上电校准零偏Z (g)
+        +float k1_x : X轴一阶温漂系数 (g/°C)
+        +float k1_y : Y轴一阶温漂系数 (g/°C)
+        +float k1_z : Z轴一阶温漂系数 (g/°C)
+        +float k2_x : X轴二阶温漂系数 (g/°C²)
+        +float k2_y : Y轴二阶温漂系数 (g/°C²)
+        +float k2_z : Z轴二阶温漂系数 (g/°C²)
+        +float ref_temp : 校准参考温度 (°C)
+        +float last_temp : 最近一次采样温度 (°C)
+        +uint8_t state : TempCalibState 枚举值
+        +uint8_t calib_count : 校准尝试次数
+        +uint16_t online_samples : 在线学习累计样本数
+        +uint32_t calib_timestamp : 校准时间戳 (Unix)
+        +uint8_t version : 数据结构版本号
+    }
+
+    class TempCalibState {
+        <<enumeration>>
+        UNCALIBRATED = 0
+        CALIBRATING = 1
+        VIBRATION_DETECTED = 2
+        CALIBRATED = 3
+        ONLINE_LEARNING = 4
+    }
+
+    class TempCalibManager {
+        <<module>>
+        +temp_calib_init() void
+        +temp_calib_start_poweron() bool
+        +temp_calib_get_corrected_bias(float temp, float* bx, float* by, float* bz) void
+        +temp_calib_update_online(float temp, float bias_residual_x, float bias_residual_y, float bias_residual_z) void
+        +temp_calib_get_data() const TempCalibData*
+        +temp_calib_reset() void
+        +temp_calib_set_coefficients(float k1[3], float k2[3]) void
+        +temp_calib_get_state() TempCalibState
+        +temp_calib_is_ready() bool
+    }
+
+    class OutputFilterState {
+        <<struct>>
+        +float ema_value[12] : EMA 平滑后特征值 (12个: 3V+3K+3Ap+3Dp)
+        +float sigma_mean[12] : 3σ 均值
+        +float sigma_std[12] : 3σ 标准差
+        +float ema_alpha : EMA 系数 (默认 0.15)
+        +uint16_t sample_count : 已处理样本数
+        +float median_buf[12][5] : 中值窗口缓冲区
+        +uint8_t median_idx : 中值窗口写入位置
+        +uint8_t alarm_delay_count : 报警延迟计数
+        +uint8_t alarm_clear_delay_count : 报警解除延迟计数
+        +uint8_t prev_alarm : 上一帧报警状态
+    }
+
+    class OutputFilter {
+        <<module>>
+        +output_filter_init() void
+        +output_filter_process(float features[12], uint8_t alarm_in, float* out_features, uint8_t* out_alarm) void
+        +output_filter_set_alpha(float alpha) void
+        +output_filter_get_alpha() float
+        +output_filter_reset() void
+        +output_filter_get_state() const OutputFilterState*
+        +output_filter_set_alarm_delay(uint8_t confirm, uint8_t clear) void
+    }
+
+    class BaselineData {
+        <<struct>>
+        +float bl_velocity
+        +float bl_kurtosis
+        +uint16_t samples
+        +uint8_t valid
+        +uint8_t enabled
+        +float vel_multiplier
+        +float kurt_multiplier
+        +float bl_temp : 基线参考温度 (°C)
+        +float temp_tolerance : 温度容差 (°C, 默认 5.0)
+    }
+
+    class BaselineManager {
+        <<module>>
+        +baseline_init() void
+        +baseline_update(float max_velocity, float max_kurtosis, uint8_t alarm_status, float current_temp) void
+        +baseline_get_velocity_threshold() float
+        +baseline_get_kurtosis_threshold() float
+        +baseline_reset() void
+        +baseline_set_multipliers(float vel_mult, float kurt_mult) void
+        +baseline_get_data() const BaselineData*
+        +baseline_is_valid() bool
+        +baseline_set_enabled(bool enabled) void
+        +baseline_is_enabled() bool
+    }
+
+    class FeatureReportPacket {
+        <<struct>>
+        +uint32_t header
+        +uint8_t cmd
+        +uint8_t device_addr
+        +uint8_t alarm_status
+        +uint8_t battery : 低7位电量, 最高位proto_ver
+        +float x_velocity
+        +float y_velocity
+        +float z_velocity
+        +float x_kurtosis
+        +float y_kurtosis
+        +float z_kurtosis
+        +float x_accel_peak
+        +float y_accel_peak
+        +float z_accel_peak
+        +float x_disp_p2p
+        +float y_disp_p2p
+        +float z_disp_p2p
+    }
+
+    TempCalibManager --> TempCalibData : 管理
+    TempCalibManager --> TempCalibState : 状态机
+    OutputFilter --> OutputFilterState : 管理
+    BaselineManager --> BaselineData : 管理
+    BaselineManager ..> TempCalibManager : 依赖温度数据
