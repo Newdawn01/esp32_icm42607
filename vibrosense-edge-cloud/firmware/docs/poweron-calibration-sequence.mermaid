@@ -1,0 +1,45 @@
+sequenceDiagram
+    participant MAIN as main.ino (setup)
+    participant TCM as temp_calib_manager
+    participant SD as sensor_driver
+    participant NVS as Preferences (NVS)
+
+    MAIN->>TCM: temp_calib_init()
+    TCM->>NVS: 读取 TempCalibData
+    NVS-->>TCM: 返回已存储的校准数据或空
+
+    MAIN->>SD: sensor_init() + sensor_wakeup()
+    MAIN->>TCM: temp_calib_start_poweron()
+    
+    Note over TCM: 状态 → CALIBRATING
+    
+    TCM->>SD: sensor_read_temp()
+    SD-->>TCM: 返回当前温度 T_ref
+    
+    loop 校准采样 (1600样本 @800Hz × 2秒)
+        TCM->>SD: sensor_read_accel(&x, &y, &z)
+        SD-->>TCM: 返回原始加速度
+        TCM->>TCM: 累积三轴加速度求和
+    end
+    
+    TCM->>TCM: 计算三轴均值 bias_x/y/z
+    TCM->>TCM: 计算三轴标准差 std_x/y/z
+    
+    alt 标准差 > 0.005g (振动检测)
+        Note over TCM: 状态 → VIBRATION_DETECTED
+        TCM->>TCM: calib_count++
+        alt calib_count < 3
+            TCM->>MAIN: 返回 false (需重试)
+            MAIN->>MAIN: delay(5000) 后重试
+        else calib_count >= 3
+            TCM->>NVS: 读取上次校准数据
+            TCM->>TCM: 使用上次 NVS 存储的校准值
+            Note over TCM: 状态 → CALIBRATED
+        end
+    else 标准差 <= 0.005g (静止确认)
+        Note over TCM: 状态 → CALIBRATED
+        TCM->>TCM: 存储 bias_x/y/z, T_ref, timestamp
+        TCM->>NVS: 写入 TempCalibData
+    end
+    
+    MAIN->>SD: sensor_enter_low_power()

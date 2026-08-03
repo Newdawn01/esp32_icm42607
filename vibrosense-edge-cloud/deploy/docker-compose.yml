@@ -1,0 +1,102 @@
+services:
+  # EMQX MQTT Broker
+  emqx:
+    image: emqx/emqx:5.3
+    container_name: vibrosense-edge-cloud-emqx
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1883:1883"     # MQTT TCP, localhost only for development
+      - "127.0.0.1:8083:8083"     # MQTT WebSocket, localhost only for development
+      - "127.0.0.1:18083:18083"   # EMQX Dashboard, localhost only for development
+      - "127.0.0.1:8883:8883"     # MQTT SSL, localhost only for development
+    environment:
+      - EMQX_NODE_NAME=emqx@127.0.0.1
+      - EMQX_ALLOW_ANONYMOUS=false
+      - EMQX_AUTHENTICATION__1__MECHANISM=password_based
+      - EMQX_AUTHENTICATION__1__BACKEND=built_in_database
+    volumes:
+      - emqx-data:/opt/emqx/data
+      - emqx-log:/opt/emqx/log
+    networks:
+      - vibrosense-net
+
+  # InfluxDB 时序数据库 (v2)
+  influxdb:
+    image: influxdb:2.7
+    container_name: vibrosense-edge-cloud-influxdb
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=${VIBROSENSE_INFLUXDB_PASSWORD:?Set VIBROSENSE_INFLUXDB_PASSWORD in .env}
+      - DOCKER_INFLUXDB_INIT_ORG=vibration-team
+      - DOCKER_INFLUXDB_INIT_BUCKET=vibration_data
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=${VIBROSENSE_INFLUXDB_TOKEN:?Set VIBROSENSE_INFLUXDB_TOKEN in .env}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+    networks:
+      - vibrosense-net
+
+  # Node.js 后端 (REST + Socket.IO + 前端静态文件)
+  backend:
+    build:
+      context: ..
+      dockerfile: cloud/backend/Dockerfile
+    container_name: vibrosense-edge-cloud-backend
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - MODE=real
+      - JWT_SECRET=${VIBROSENSE_JWT_SECRET:?Set VIBROSENSE_JWT_SECRET in .env}
+      - ADMIN_PASSWORD=${VIBROSENSE_ADMIN_PASSWORD:?Set VIBROSENSE_ADMIN_PASSWORD in .env}
+      - DATA_DIR=/app/data
+      - MQTT_BROKER_URL=mqtt://emqx:1883
+      - MQTT_USERNAME=${VIBROSENSE_MQTT_USERNAME:?Set VIBROSENSE_MQTT_USERNAME in .env}
+      - MQTT_PASSWORD=${VIBROSENSE_MQTT_PASSWORD:?Set VIBROSENSE_MQTT_PASSWORD in .env}
+      - INFLUXDB_URL=http://influxdb:8086
+      - INFLUXDB_TOKEN=${VIBROSENSE_INFLUXDB_TOKEN:?Set VIBROSENSE_INFLUXDB_TOKEN in .env}
+      - INFLUXDB_ORG=vibration-team
+      - INFLUXDB_BUCKET=vibration_data
+      - MQTT_COMMAND_PREFIX=vibe
+      - MQTT_EDGE_DATA_TOPIC=vibe/+/data
+      - MQTT_EDGE_STATUS_TOPIC=vibe/+/status
+      - MQTT_EDGE_ALARM_TOPIC=vibe/+/alarm
+      - MQTT_EDGE_WAVEFORM_TOPIC=vibe/+/waveform
+      - MQTT_EDGE_FFT_TOPIC=vibe/+/fft
+      - OTA_BASE_URL=${VIBROSENSE_OTA_BASE_URL:?Set VIBROSENSE_OTA_BASE_URL in .env}
+    depends_on:
+      - emqx
+      - influxdb
+    volumes:
+      - ./uploads:/app/uploads
+      - ./data:/app/data
+    networks:
+      - vibrosense-net
+
+  # Nginx 反向代理（端口80入口）
+  nginx:
+    image: nginx:alpine
+    container_name: vibrosense-edge-cloud-nginx
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+    networks:
+      - vibrosense-net
+
+volumes:
+  emqx-data:
+  emqx-log:
+  influxdb-data:
+
+networks:
+  vibrosense-net:
+    driver: bridge

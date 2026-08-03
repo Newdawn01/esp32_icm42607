@@ -1,0 +1,42 @@
+sequenceDiagram
+    participant WT as web_task (Core 0)
+    participant SD as sensor_driver
+    participant TCM as temp_calib_manager
+    participant DSP as dsp_engine
+    participant OF as output_filter
+    participant BL as baseline_manager
+    participant WS as websocket_broadcast
+    participant ST as storage_manager
+
+    Note over WT: 采样窗口开启
+    WT->>SD: sensor_wakeup()
+    
+    Note over WT: 采满一帧 (800Hz × duration)
+    WT->>WT: FIFO → accel_x/y/z 缓冲区
+    
+    WT->>SD: sensor_read_temp()
+    SD-->>WT: 返回当前温度 T_now
+    
+    WT->>TCM: temp_calib_get_corrected_bias(T_now, &bx, &by, &bz)
+    TCM->>TCM: bias_corr = bias_base + k1*(T-T_ref) + k2*(T-T_ref)²
+    TCM-->>WT: 返回温补后零偏 bx, by, bz
+    
+    WT->>DSP: dsp_compute_features(accel_x/y/z, len, rate, &bx, &by, &bz, ...)
+    DSP->>DSP: 各轴减去温补零偏 → HPF → 积分 → RMS/Kurt/Peak/P2P
+    DSP-->>WT: 返回原始特征值 (12个)
+    
+    WT->>DSP: dsp_evaluate_alarm(v, k, ...)
+    DSP-->>WT: 返回原始报警状态 alarm_raw
+    
+    WT->>OF: output_filter_process(features[12], alarm_raw, &out_features, &out_alarm)
+    OF->>OF: 3σ 异常值剔除
+    OF->>OF: EMA 平滑 (α=0.15)
+    OF->>OF: 报警延迟 (连续2帧确认)
+    OF-->>WT: 返回滤波后特征值 + 延迟报警
+    
+    WT->>BL: baseline_update(max_v, max_k, out_alarm, T_now)
+    BL->>BL: if alarm==NORMAL && |T_now - bl_temp| < temp_tolerance → 学习
+    BL->>BL: else → 跳过学习
+    
+    WT->>WS: websocket_broadcast_feature(report)
+    WT->>ST: storage_write_csv_row(row) // 含温度列
